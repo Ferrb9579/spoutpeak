@@ -5,8 +5,17 @@ edition = "2024"
 default-run = "spoutpeak"
 description = "A native, addon-based media center built with Incular"
 
+[features]
+default = ["desktop"]
+# Desktop shells (Windows, macOS, Linux).
+desktop = ["incular/desktop"]
+# Android and iOS embedders; build with `incular build android --bin spoutpeak --features mobile`.
+mobile = ["incular/mobile", "incular/platform-verifier"]
+
 [dependencies]
-incular = "0.1.4"
+# Developed against the local Incular checkout; switch back to a crates.io
+# version once the fixes this app needs are published.
+incular = { path = "../../INCULAR/incular/crates/incular", default-features = false, features = ["controls", "material"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "fs", "io-util", "macros", "net", "process"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "gzip", "brotli"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -39,6 +48,11 @@ opus = "0.4"
 cpal = "0.18.2"
 sonora = "0.3.0"
 
+# Opens links through the Android activity (reads the context Incular's shell
+# publishes through ndk-context); the `open` crate has no Android backend.
+[target.'cfg(target_os = "android")'.dependencies]
+webbrowser = "1"
+
 [target.'cfg(windows)'.dependencies]
 # Size on disk of sparse torrent files (the cache limit). Same version
 # librqbit already uses.
@@ -70,4 +84,4 @@ debug = 1
 # See patches/README.md.
 [patch.crates-io]
 librqbit = { path = "patches/librqbit" }
-incular-accessibility = { path = "patches/incular-accessibility" }
+

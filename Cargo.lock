@@ -697,12 +697,27 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bit-set"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0481a0e032742109b1133a095184ee93d88f3dc9e0d28a5d033dc77a073f44f"
+dependencies = [
+ "bit-vec 0.7.0",
+]
+
+[[package]]
+name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09ec2f926cc3060f09db9ebc5b52823d85268d24bb917e472c0c4bea35780a7d"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.9.1",
 ]
+
+[[package]]
+name = "bit-vec"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2c54ff287cfc0a34f38a6b832ea1bd8e448a330b3e40a50859e6488bee07f22"
 
 [[package]]
 name = "bit-vec"
@@ -933,6 +948,12 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "cfg_aliases"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd16c4719339c4530435d38e511904438d07cce7950afa3718a84ac36c10e89e"
+
+[[package]]
+name = "cfg_aliases"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
@@ -1012,13 +1033,23 @@ dependencies = [
 
 [[package]]
 name = "codespan-reporting"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3538270d33cc669650c4b093848450d380def10c331d38c768e34cac80576e6e"
+dependencies = [
+ "termcolor",
+ "unicode-width 0.1.14",
+]
+
+[[package]]
+name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width",
+ "unicode-width 0.2.3",
 ]
 
 [[package]]
@@ -2159,7 +2190,6 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.62.2",
 ]
 
 [[package]]
@@ -2241,6 +2271,12 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hexf-parse"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 
 [[package]]
 name = "http"
@@ -2619,7 +2655,6 @@ version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "82d07aafccd67af15d02512a6adf5896fbc5ed00f2e99b471d2efa14016db3db"
 dependencies = [
- "core_maths",
  "icu_collections",
  "icu_locale_fallback",
  "icu_provider",
@@ -2724,11 +2759,10 @@ checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
 
 [[package]]
 name = "incular"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bcba0c23f2ba677d6138d74e14a99c11809f81c8a5e58fbeefddc0d91cd39d1d"
+version = "0.1.5"
 dependencies = [
  "incular-accessibility",
+ "incular-android",
  "incular-animation",
  "incular-assets",
  "incular-config",
@@ -2736,6 +2770,7 @@ dependencies = [
  "incular-core",
  "incular-gestures",
  "incular-image",
+ "incular-ios",
  "incular-layout",
  "incular-linux",
  "incular-macos",
@@ -2754,7 +2789,7 @@ dependencies = [
 
 [[package]]
 name = "incular-accessibility"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "accesskit",
  "incular-core",
@@ -2762,25 +2797,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "incular-android"
+version = "0.1.5"
+dependencies = [
+ "incular-accessibility",
+ "incular-config",
+ "incular-core",
+ "incular-mobile",
+ "incular-platform",
+ "incular-runtime",
+ "incular-wgpu",
+ "jni",
+ "jni-sys 0.3.1",
+ "libc",
+ "ndk",
+ "ndk-context",
+ "ndk-sys",
+ "raw-window-handle",
+ "rustls-platform-verifier",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "incular-animation"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d09baebeb933eafd654f7f6a7043019cec6f892aaef41ca59d4550383a7fd07"
+version = "0.1.5"
 dependencies = [
  "incular-core",
 ]
 
 [[package]]
 name = "incular-assets"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6fdfa7d9a9d4f5e6f9b70e22faa815422f41b6e176117a53f1154d42b324c51"
+version = "0.1.5"
 
 [[package]]
 name = "incular-config"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e76d3087b01d0690d9a457e0face2be4d4dd52e254f48291769bc098a4c571bf"
+version = "0.1.5"
 dependencies = [
  "icu_datetime",
  "icu_decimal",
@@ -2793,9 +2844,7 @@ dependencies = [
 
 [[package]]
 name = "incular-controls"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8593ec480d632d0402c25daed088b7982b493e1744026189d066540ef61650f4"
+version = "0.1.5"
 dependencies = [
  "bitflags 2.13.2",
  "incular-config",
@@ -2811,9 +2860,7 @@ dependencies = [
 
 [[package]]
 name = "incular-core"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "271f2c1cc8f8af72d792e776095b673f44deb48ed11e0f12bc5dec06fac8a856"
+version = "0.1.5"
 dependencies = [
  "bitflags 2.13.2",
  "keyboard-types 0.8.3",
@@ -2821,15 +2868,14 @@ dependencies = [
  "palette",
  "serde",
  "serde_json",
+ "smallvec",
  "thiserror 2.0.21",
  "web-time",
 ]
 
 [[package]]
 name = "incular-desktop"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0c38edc7d7caa136697805df5f08d91aad4ea687ad2f56c95d169a2dc0719d1"
+version = "0.1.5"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -2840,6 +2886,7 @@ dependencies = [
  "incular-accessibility",
  "incular-config",
  "incular-core",
+ "incular-host",
  "incular-platform",
  "incular-rendering",
  "incular-runtime",
@@ -2860,19 +2907,27 @@ dependencies = [
 
 [[package]]
 name = "incular-gestures"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ca9b0f3d6a8bcfc142e1ac9ca26865aee708952022725752142b0b3a6df9410"
+version = "0.1.5"
 dependencies = [
  "incular-core",
  "thiserror 2.0.21",
 ]
 
 [[package]]
+name = "incular-host"
+version = "0.1.5"
+dependencies = [
+ "incular-config",
+ "incular-core",
+ "incular-platform",
+ "incular-rendering",
+ "incular-runtime",
+ "incular-wgpu",
+]
+
+[[package]]
 name = "incular-image"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c243f07c47afe0c0d5476a7b429d3168b06c96f7054a0cb541381f8a81ca6191"
+version = "0.1.5"
 dependencies = [
  "image",
  "incular-config",
@@ -2883,10 +2938,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "incular-ios"
+version = "0.1.5"
+dependencies = [
+ "incular-accessibility",
+ "incular-config",
+ "incular-core",
+ "incular-mobile",
+ "incular-platform",
+ "incular-runtime",
+ "incular-wgpu",
+ "objc2 0.5.3",
+ "objc2-foundation 0.2.2",
+ "objc2-quartz-core 0.2.2",
+ "objc2-ui-kit",
+ "raw-window-handle",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "incular-layout"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b433f6b8467dcf5adf043b93f34de8b6f1119cef01622b6534be63b083b6d71f"
+version = "0.1.5"
 dependencies = [
  "incular-config",
  "incular-core",
@@ -2894,9 +2966,7 @@ dependencies = [
 
 [[package]]
 name = "incular-linux"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab021e04f54bc491d78510342958b80174e5753edb57a7974fac92f15a8cd94a"
+version = "0.1.5"
 dependencies = [
  "ashpd",
  "futures-util",
@@ -2915,9 +2985,7 @@ dependencies = [
 
 [[package]]
 name = "incular-macos"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8d5e10fd9075dd998abcdaceddcb3936aff96bf00c246735ddbbe35e01cdd8c"
+version = "0.1.5"
 dependencies = [
  "block2 0.5.1",
  "incular-config",
@@ -2937,11 +3005,8 @@ dependencies = [
 
 [[package]]
 name = "incular-material"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00e748ff7b8e06711f83bac1b08090d80afa32b05233512523f2f5d15ae48975"
+version = "0.1.5"
 dependencies = [
- "bitflags 2.13.2",
  "incular-config",
  "incular-controls",
  "incular-core",
@@ -2956,10 +3021,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "incular-mobile"
+version = "0.1.5"
+dependencies = [
+ "incular-config",
+ "incular-core",
+ "incular-host",
+ "incular-platform",
+ "incular-runtime",
+ "incular-wgpu",
+ "pollster",
+ "tracing",
+]
+
+[[package]]
 name = "incular-navigation"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96aa3103125d64ab457b167e4bb7ade6fe3ac2c93d2de90cf2eb3fc90138e3e8"
+version = "0.1.5"
 dependencies = [
  "incular-core",
  "incular-widgets",
@@ -2971,11 +3048,8 @@ dependencies = [
 
 [[package]]
 name = "incular-platform"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8829166d31335654a4066a6cd4e83377caf0539a54bd24f7829b86f638af3d10"
+version = "0.1.5"
 dependencies = [
- "bitflags 2.13.2",
  "directories",
  "incular-config",
  "incular-core",
@@ -2985,9 +3059,7 @@ dependencies = [
 
 [[package]]
 name = "incular-rendering"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e6e011f2cce7273a926c5f973c0665c2c1464328594d63782ceb3f936a5878f"
+version = "0.1.5"
 dependencies = [
  "incular-assets",
  "incular-core",
@@ -2998,9 +3070,7 @@ dependencies = [
 
 [[package]]
 name = "incular-runtime"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "860360c975cb771abe5536dde5938116d4c9a62f6b761ec24f4d263a2b24fa8b"
+version = "0.1.5"
 dependencies = [
  "bitflags 2.13.2",
  "incular-accessibility",
@@ -3027,9 +3097,7 @@ dependencies = [
 
 [[package]]
 name = "incular-scroll"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6f817bbccbde75a412a158ba42ee618935c139262d37d7704b1acc0c79a9c72"
+version = "0.1.5"
 dependencies = [
  "incular-animation",
  "incular-config",
@@ -3040,18 +3108,14 @@ dependencies = [
 
 [[package]]
 name = "incular-semantics"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39f3914a631e58c04c33abeac7bc8b877a543a16036f3fe64f7ea8eb38c0685a"
+version = "0.1.5"
 dependencies = [
  "incular-core",
 ]
 
 [[package]]
 name = "incular-text"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d17b7f9247a88ff85d6ab83be1b5f7944c013f24d763fd6da9332b156d89304d"
+version = "0.1.5"
 dependencies = [
  "bitflags 2.13.2",
  "icu_properties",
@@ -3063,15 +3127,14 @@ dependencies = [
  "lru",
  "parley",
  "serde_json",
+ "smallvec",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
 name = "incular-wgpu"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c3973d0f9e331d42eb3a6c7b19b1888ca3a2363f9d2f29613ea6e75635279a0"
+version = "0.1.5"
 dependencies = [
- "ab_glyph",
  "ab_glyph_rasterizer",
  "bytemuck",
  "incular-assets",
@@ -3082,20 +3145,20 @@ dependencies = [
  "incular-rendering",
  "kurbo",
  "lyon_tessellation",
- "naga",
+ "naga 22.1.0",
+ "naga 30.0.2",
  "pollster",
  "postcard",
  "self_cell",
  "skrifa",
  "thiserror 2.0.21",
  "wgpu",
+ "windows 0.58.0",
 ]
 
 [[package]]
 name = "incular-widgets"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0640fc45605de1fb569ba54e8af65d0b365937a1881f7f19e53365eefecac10f"
+version = "0.1.5"
 dependencies = [
  "bitflags 2.13.2",
  "icu_segmenter",
@@ -3120,9 +3183,7 @@ dependencies = [
 
 [[package]]
 name = "incular-windows"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e0674129157f5f3f97b96102a223ac77e4a0fc3585791d18d229363517fb023"
+version = "0.1.5"
 dependencies = [
  "crash-handler",
  "incular-config",
@@ -4096,16 +4157,36 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "naga"
+version = "22.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bd5a652b6faf21496f2cfd88fc49989c8db0825d1f6746b1a71a6ede24a63ad"
+dependencies = [
+ "arrayvec",
+ "bit-set 0.6.0",
+ "bitflags 2.13.2",
+ "cfg_aliases 0.1.1",
+ "codespan-reporting 0.11.1",
+ "hexf-parse",
+ "indexmap 2.14.2",
+ "log",
+ "rustc-hash 1.1.0",
+ "termcolor",
+ "thiserror 1.0.69",
+ "unicode-xid",
+]
+
+[[package]]
+name = "naga"
 version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd0dd362bf26c0ffdd143df6da66a25d287e196eff482f117771010b207ad163"
 dependencies = [
  "arrayvec",
- "bit-set",
+ "bit-set 0.10.0",
  "bitflags 2.13.2",
  "cfg-if",
- "cfg_aliases",
- "codespan-reporting",
+ "cfg_aliases 0.2.2",
+ "codespan-reporting 0.13.1",
  "half",
  "hashbrown 0.17.1",
  "indexmap 2.14.2",
@@ -4210,7 +4291,7 @@ checksum = "71e2746dc3a24dd78b3cfcb7be93368c6de9963d30f43a6a73998a9cf4b17b46"
 dependencies = [
  "bitflags 2.13.2",
  "cfg-if",
- "cfg_aliases",
+ "cfg_aliases 0.2.2",
  "libc",
 ]
 
@@ -4222,7 +4303,7 @@ checksum = "74523f3a35e05aba87a1d978330aef40f67b0304ac79c1c00b294c9830543db6"
 dependencies = [
  "bitflags 2.13.2",
  "cfg-if",
- "cfg_aliases",
+ "cfg_aliases 0.2.2",
  "libc",
 ]
 
@@ -5279,7 +5360,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4051e23e9185c255a7e33ef59cdbca87a22d359052eecd22fc6b901fb37d9d11"
 dependencies = [
  "bytes",
- "cfg_aliases",
+ "cfg_aliases 0.2.2",
  "pin-project-lite",
  "quinn-proto",
  "quinn-udp",
@@ -5321,7 +5402,7 @@ version = "0.5.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af66907df18639dcf4db56ca65490cabc4b27a97dbadd96f2926cca73298f016"
 dependencies = [
- "cfg_aliases",
+ "cfg_aliases 0.2.2",
  "libc",
  "once_cell",
  "socket2",
@@ -5410,12 +5491,6 @@ checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
 dependencies = [
  "rand_core 0.10.1",
 ]
-
-[[package]]
-name = "range-alloc"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 
 [[package]]
 name = "range-map"
@@ -6395,6 +6470,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "urlencoding",
+ "webbrowser",
  "webpki-roots 1.0.12",
  "windows 0.62.2",
  "winresource",
@@ -7085,6 +7161,12 @@ checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
 
 [[package]]
 name = "unicode-width"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
+
+[[package]]
+name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
@@ -7426,6 +7508,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "webbrowser"
+version = "1.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73e91ccd4698f2647d6137e8eb17a3f1dcfd63810be9029fb2398f507279b95b"
+dependencies = [
+ "jni",
+ "log",
+ "ndk-context",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "url",
+ "web-sys",
+]
+
+[[package]]
 name = "webpki-root-certs"
 version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7478,12 +7576,12 @@ dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
  "cfg-if",
- "cfg_aliases",
+ "cfg_aliases 0.2.2",
  "document-features",
  "hashbrown 0.17.1",
  "js-sys",
  "log",
- "naga",
+ "naga 30.0.2",
  "parking_lot",
  "portable-atomic",
  "profiling",
@@ -7505,16 +7603,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ad661da2ee99f208c30090b585284b2ab5b8bf2358ddf2d2215592808ec62f1a"
 dependencies = [
  "arrayvec",
- "bit-set",
- "bit-vec",
+ "bit-set 0.10.0",
+ "bit-vec 0.9.1",
  "bitflags 2.13.2",
  "bytemuck",
- "cfg_aliases",
+ "cfg_aliases 0.2.2",
  "document-features",
  "hashbrown 0.17.1",
  "indexmap 2.14.2",
  "log",
- "naga",
+ "naga 30.0.2",
  "naga-types",
  "once_cell",
  "parking_lot",
@@ -7568,12 +7666,11 @@ dependencies = [
  "android_system_properties",
  "arrayvec",
  "ash",
- "bit-set",
  "bitflags 2.13.2",
  "block2 0.6.2",
  "bytemuck",
  "cfg-if",
- "cfg_aliases",
+ "cfg_aliases 0.2.2",
  "glow",
  "glutin_wgl_sys",
  "gpu-allocator",
@@ -7583,7 +7680,7 @@ dependencies = [
  "libc",
  "libloading",
  "log",
- "naga",
+ "naga 30.0.2",
  "naga-types",
  "ndk-sys",
  "objc2 0.6.5",
@@ -7592,13 +7689,11 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
- "once_cell",
  "ordered-float",
  "parking_lot",
  "portable-atomic",
  "portable-atomic-util",
  "profiling",
- "range-alloc",
  "raw-window-handle",
  "raw-window-metal",
  "renderdoc-sys",
@@ -7611,7 +7706,6 @@ dependencies = [
  "wgpu-naga-bridge",
  "wgpu-types",
  "windows 0.62.2",
- "windows-core 0.62.2",
  "windows-result 0.4.1",
 ]
 
@@ -7621,7 +7715,7 @@ version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "44a62ead68aad7cd40ac9e2cd2b8ec64f32dfbad2765f429b9fb74b8b735869f"
 dependencies = [
- "naga",
+ "naga 30.0.2",
  "wgpu-types",
 ]
 
@@ -7977,7 +8071,7 @@ dependencies = [
  "block2 0.5.1",
  "bytemuck",
  "calloop",
- "cfg_aliases",
+ "cfg_aliases 0.2.2",
  "concurrent-queue",
  "core-foundation 0.9.4",
  "core-graphics",
