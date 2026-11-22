@@ -5,6 +5,8 @@ use incular::controls::{Button, ButtonStyle, StateColor, TextField, TextFieldSty
 use incular::prelude::*;
 use std::sync::Arc;
 
+/// Android and iOS: no window chrome, touch-first layout.
+pub const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 pub const BG: Color = Color::rgba(8, 8, 8, 255);
 pub const SIDEBAR: Color = Color::rgba(20, 20, 20, 255);
 pub const SURFACE: Color = Color::rgba(30, 30, 30, 255);

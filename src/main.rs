@@ -37,7 +37,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(error) = &result {
         tracing::error!(error = %error, "Application exited with an error");
     }
-    if let Some(diagnostics) = diagnostics { diagnostics.finish(result.is_ok()); }
+    // Android keeps running after `main` returns (see `run`); the session
+    // stays open until the process dies.
+    if let Some(diagnostics) = diagnostics
+        && (cfg!(not(target_os = "android")) || result.is_err())
+    {
+        diagnostics.finish(result.is_ok());
+    }
     result
 }
 
@@ -93,6 +99,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     application.dispatch(move |runtime| {
         state::install_bridge(tokio, runtime.dispatcher());
         state::with_app(|app| {
+            ui::install_back_handler(app);
             app.startup();
             // `spoutpeak <url-or-file>` plays it straight away.
             if let Some(target) = std::env::args().nth(1) {
@@ -116,6 +123,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     devtools::start(application.simulation());
     tracing::info!("Entering application event loop");
     let result = incular::run(application);
+    // On Android `incular::run` hands the application to the activity and
+    // returns at once: the app is just starting, so there is nothing to stop.
+    if cfg!(target_os = "android") {
+        return result.map_err(Into::into);
+    }
     tracing::info!(success = result.is_ok(), "Application event loop stopped");
     // Native close requests (including Alt+F4) must release playback before
     // Windows begins destroying this thread's local application state.

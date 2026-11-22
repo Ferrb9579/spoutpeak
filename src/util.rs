@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+use crate::theme::MOBILE;
+
 /// Keeps helper processes (ffmpeg, the streaming server) from flashing a
 /// console window on Windows.
 pub fn hide_console(command: &mut Command) {
@@ -14,18 +16,38 @@ pub fn hide_console(command: &mut Command) {
     let _ = command;
 }
 
+/// Opens a web link in the browser. Android goes through the activity, which
+/// the `open` crate cannot reach.
+pub fn open_url(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "android")]
+    return webbrowser::open(url);
+    #[cfg(not(target_os = "android"))]
+    open::that_detached(url)
+}
+
+/// Profile, library and settings. Android has no XDG directories (`dirs`
+/// returns `None` and the working directory is the read-only `/`), so data
+/// lives in the app's private files directory that Incular's shell
+/// registers.
 pub fn data_dir() -> PathBuf {
-    let dir = dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("spoutpeak");
+    let dir = if MOBILE {
+        incular::platform::application_data_local_directory("spoutpeak")
+    } else {
+        dirs::data_dir().map(|dir| dir.join("spoutpeak"))
+    }
+    .unwrap_or_else(|| PathBuf::from("spoutpeak"));
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
 
+/// Regenerable files (images, torrents, feeds). On Android, `TMPDIR` is the
+/// app's cache directory, which the system may clear when space runs low.
 pub fn cache_dir() -> PathBuf {
-    let dir = dirs::cache_dir()
-        .unwrap_or_else(data_dir)
-        .join("spoutpeak");
+    let dir = if MOBILE {
+        std::env::temp_dir().join("spoutpeak")
+    } else {
+        dirs::cache_dir().unwrap_or_else(data_dir).join("spoutpeak")
+    };
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

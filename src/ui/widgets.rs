@@ -395,18 +395,37 @@ pub fn catalog_section(app: &App, row: &CatalogRow) -> Option<Widget> {
 
 /// Page frame: title bar on top, scrolling content underneath.
 pub fn page(title: &str, trailing: Vec<Widget>, content: Widget) -> Widget {
-    let mut header: Vec<Widget> = vec![heading(title), Spacer::new().into()];
-    header.extend(trailing);
+    let title = heading(title);
+    let header = LayoutBuilder::new(move |_, constraints| {
+        // Phones: the actions get their own line and shrink to fit it.
+        if constraints.max_width() < STACKED_HEADER_WIDTH && !trailing.is_empty() {
+            let actions: Vec<Widget> =
+                trailing.iter().map(|action| Flexible::new(action.clone()).into()).collect();
+            return col(vec![
+                title.clone(),
+                gap(12.0),
+                Row::new(actions).cross_axis_alignment(CrossAxisAlignment::Center).into(),
+            ])
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .into();
+        }
+        let mut header = vec![title.clone(), Spacer::new().into()];
+        header.extend(trailing.iter().cloned());
+        Row::new(header).cross_axis_alignment(CrossAxisAlignment::Center).into()
+    });
     vcol(vec![
         Container::new()
             .padding(EdgeInsets::only(32.0, 26.0, 32.0, 14.0))
-            .child(Row::new(header).cross_axis_alignment(CrossAxisAlignment::Center))
+            .child(header)
             .into(),
         Expanded::new(content).into(),
     ])
     .cross_axis_alignment(CrossAxisAlignment::Stretch)
     .into()
 }
+
+/// Narrower than this, a page's header actions go under its title.
+const STACKED_HEADER_WIDTH: f32 = 560.0;
 
 pub const PAGE_PADDING: EdgeInsets = EdgeInsets::only(32.0, 6.0, 32.0, 32.0);
 

@@ -54,7 +54,7 @@ fn addon_card(app: &App, addon: &Descriptor, installed: bool, manage: bool) -> W
     if manifest.behavior_hints.configurable {
         let (app, target) = (app.clone(), configure_url(&url));
         actions.push(small_button("Configure", Tone::Neutral, move || {
-            if open::that_detached(&target).is_err() {
+            if crate::util::open_url(&target).is_err() {
                 app.notify("Could not open the browser");
             }
         }));
@@ -134,8 +134,8 @@ pub fn screen(app: &App) -> Widget {
         row(vec![
             input(
                 &app.controllers.addon_url,
-                "Paste an addon URL (https://…/manifest.json or an install link)",
-                460.0,
+                if MOBILE { "Addon URL" } else { "Paste an addon URL (https://…/manifest.json or an install link)" },
+                if MOBILE { 220.0 } else { 460.0 },
                 move |_| submit.install_addon_from_input(),
             )
             .into(),

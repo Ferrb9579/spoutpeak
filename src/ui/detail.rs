@@ -10,7 +10,8 @@ use incular::controls::{Button, ButtonStyle, StateColor};
 use incular::widgets::{HitTestBehavior, StackFit};
 use std::rc::Rc;
 
-const PANEL_WIDTH: f32 = 460.0;
+/// Phones get the narrowest common phone width (360 dp).
+const PANEL_WIDTH: f32 = if MOBILE { 360.0 } else { 460.0 };
 const PANEL_INNER: f32 = PANEL_WIDTH - 40.0;
 
 /// Frosted-glass fills (over the blurred panel).
@@ -59,7 +60,7 @@ fn info_pane(app: &App, meta: &Meta, loading: bool, failure: Option<&str>) -> Wi
         facts.push(format!("IMDb {rating}"));
     }
     let mut children: Vec<Widget> = vec![
-        text(meta.title(), 38.0, FontWeight::W700, TEXT).into(),
+        text(meta.title(), if MOBILE { 30.0 } else { 38.0 }, FontWeight::W700, TEXT).into(),
         gap(10.0),
         text(facts.join("   ·   "), 14.0, FontWeight::W500, MUTED).into(),
     ];
@@ -202,18 +203,27 @@ fn info_pane(app: &App, meta: &Meta, loading: bool, failure: Option<&str>) -> Wi
         }
     }
 
-    let poster = net_image(meta.poster.as_deref(), 200.0, 300.0, 14.0, 342, meta.title());
+    // Phones: a smaller poster above the details, so the title gets the
+    // full width.
+    let layout: Widget = if MOBILE {
+        let poster = net_image(meta.poster.as_deref(), 120.0, 180.0, 12.0, 342, meta.title());
+        Padding::new(
+            EdgeInsets::only(24.0, 0.0, 24.0, 24.0),
+            col([vec![poster, gap(20.0)], children].concat()),
+        )
+        .into()
+    } else {
+        let poster = net_image(meta.poster.as_deref(), 200.0, 300.0, 14.0, 342, meta.title());
+        Padding::new(
+            EdgeInsets::only(40.0, 8.0, 36.0, 40.0),
+            hrow(vec![poster, hgap(30.0), Expanded::new(col(children)).into()])
+                .cross_axis_alignment(CrossAxisAlignment::Start),
+        )
+        .into()
+    };
     smooth(
         &app.controllers.detail,
-        SingleChildScrollView::new(Padding::new(
-            EdgeInsets::only(40.0, 8.0, 36.0, 40.0),
-            hrow(vec![
-                poster,
-                hgap(30.0),
-                Expanded::new(col(children)).into(),
-            ])
-            .cross_axis_alignment(CrossAxisAlignment::Start),
-        ))
+        SingleChildScrollView::new(layout)
         .physics(motion::APP_SCROLLED)
         .controller(app.controllers.detail.clone()),
     )
@@ -1039,31 +1049,48 @@ pub fn screen(app: &App) -> Widget {
         icon_button(icon(icons::arrow_left(), 20.0, TEXT), 40.0, move || app.back())
     };
 
-    let content = vcol(vec![
-        Padding::new(EdgeInsets::only(28.0, 18.0, 28.0, 8.0), row(vec![back])).into(),
-        Expanded::new(
-            hrow(vec![
-                Expanded::new(info_pane(app, &meta, loading, failure.as_deref())).into(),
-                Padding::new(
-                    EdgeInsets::only(0.0, 0.0, 24.0, 24.0),
-                    acrylic(
-                        Container::new()
-                            .width(PANEL_WIDTH)
-                            .decoration(
-                                BoxDecoration::new()
-                                    .color(Color::rgba(19, 19, 19, 105))
-                                    .border_radius(BorderRadius::all(Radius::circular(18.0))),
-                            )
-                            .child(panel),
-                        18.0,
-                        40.0,
+    let info = info_pane(app, &meta, loading, failure.as_deref());
+    let panel: Widget = acrylic(
+        Container::new()
+            .width(PANEL_WIDTH)
+            .decoration(
+                BoxDecoration::new()
+                    .color(Color::rgba(19, 19, 19, 105))
+                    .border_radius(BorderRadius::all(Radius::circular(18.0))),
+            )
+            .child(panel),
+        18.0,
+        40.0,
+    )
+    .into();
+    let body = LayoutBuilder::new(move |_, constraints| {
+        // Phones: the details above (the larger share, so the title and its
+        // buttons fit), the episodes and streams below.
+        if constraints.max_width() < PANEL_WIDTH * 2.0 {
+            return vcol(vec![
+                Expanded::new(info.clone()).flex(3).into(),
+                Expanded::flex_factor(
+                    2,
+                    Padding::new(
+                        EdgeInsets::only(0.0, 8.0, 0.0, 12.0),
+                        Align::new(Alignment::TOP_CENTER, panel.clone()),
                     ),
                 )
                 .into(),
             ])
-            .cross_axis_alignment(CrossAxisAlignment::Stretch),
-        )
-        .into(),
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .into();
+        }
+        hrow(vec![
+            Expanded::new(info.clone()).into(),
+            Padding::new(EdgeInsets::only(0.0, 0.0, 24.0, 24.0), panel.clone()).into(),
+        ])
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+    });
+    let content = vcol(vec![
+        Padding::new(EdgeInsets::only(28.0, 18.0, 28.0, 8.0), row(vec![back])).into(),
+        Expanded::new(body).into(),
     ])
     .cross_axis_alignment(CrossAxisAlignment::Stretch);
 

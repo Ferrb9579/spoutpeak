@@ -20,7 +20,16 @@ use std::time::{Duration, Instant};
 /// Physics for scroll views whose wheel input is handled by [`wheel`]:
 /// Incular's own wheel handling is off, programmatic jumps and the
 /// scrollbar thumb still work.
-pub const APP_SCROLLED: ScrollPhysics = ScrollPhysics::NEVER_SCROLLABLE;
+///
+/// Phones scroll by dragging, which needs the viewport's own physics; the
+/// platform feel is clamping on Android and bouncing on iOS.
+pub const APP_SCROLLED: ScrollPhysics = if cfg!(target_os = "ios") {
+    ScrollPhysics::BOUNCING
+} else if crate::theme::MOBILE {
+    ScrollPhysics::CLAMPING
+} else {
+    ScrollPhysics::NEVER_SCROLLABLE
+};
 
 /// How a glide settles.
 #[derive(Clone, Copy)]
@@ -239,6 +248,10 @@ pub enum WheelAxis {
 /// `view` must use [`APP_SCROLLED`] physics. Nested views chain: the
 /// innermost one that can still move in that direction takes the event.
 pub fn wheel(controller: &ScrollController, axis: WheelAxis, view: impl Into<Widget>) -> Widget {
+    // Phones have no wheel; the view scrolls by dragging (see APP_SCROLLED).
+    if crate::theme::MOBILE {
+        return view.into();
+    }
     let controller = controller.clone();
     Listener::new(view)
         .on_pointer_signal(move |event| {

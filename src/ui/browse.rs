@@ -768,7 +768,8 @@ pub fn search(app: &App) -> Widget {
             app.submit_search(app.controllers.search.text())
         })
     };
-    let mut bar: Vec<Widget> = vec![field.into(), hgap(10.0), go];
+    // Up to 460 wide; narrower on a phone so the buttons still fit.
+    let mut bar: Vec<Widget> = vec![Flexible::new(field).into(), hgap(10.0), go];
     if !query.is_empty() {
         let app = app.clone();
         bar.push(hgap(8.0));

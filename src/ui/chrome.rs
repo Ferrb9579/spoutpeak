@@ -121,6 +121,13 @@ fn titlebar(app: &App, window: &WindowHandle) -> Widget {
 /// The ambient layer sits behind this frame, so the caption has the same
 /// background as the rest of the app, with no separate Windows title strip.
 pub fn frame(app: &App, content: Widget) -> Widget {
+    // Phones and tablets have no caption or resizable edges: keep content
+    // clear of the status bar and cutouts. Screens with a bottom bar pad the
+    // bottom edge themselves; others reach the gesture area like the ambient
+    // backdrop does.
+    if MOBILE {
+        return SafeArea::new(content).bottom(false).into();
+    }
     let app = app.clone();
     LayoutBuilder::new(move |_, _| {
         let Some(window) = app.player.window.borrow().clone() else { return content.clone(); };

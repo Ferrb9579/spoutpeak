@@ -72,6 +72,118 @@ fn nav_button(app: &App, label: &str, glyph: Glyph, route: Route, active: bool) 
         .into()
 }
 
+/// Phones replace the sidebar with a bottom bar this tall.
+const BOTTOM_BAR_HEIGHT: f32 = 64.0;
+
+/// Screens behind the bottom bar's "More" tab.
+fn is_more(route: Route) -> bool {
+    matches!(
+        route,
+        Route::Downloads | Route::Together | Route::Addons | Route::Settings | Route::Account
+    )
+}
+
+/// Phone layout: the page over a bottom navigation bar. "More" screens get
+/// a chip row to switch between them.
+fn compact_shell(app: &App, current: Route, page: Widget) -> Widget {
+    let mut children = Vec::new();
+    if is_more(current) {
+        children.push(more_chips(app, current));
+    }
+    children.push(Expanded::new(page).into());
+    children.push(bottom_bar(app, current));
+    Column::new(children)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+}
+
+fn bottom_bar(app: &App, current: Route) -> Widget {
+    let tabs = [
+        ("Home", icons::house(), Route::Board, current == Route::Board),
+        ("Discover", icons::compass(), Route::Discover, current == Route::Discover),
+        ("Search", icons::search(), Route::Search, current == Route::Search),
+        ("Library", icons::bookmark(), Route::Library, current == Route::Library),
+        ("More", icons::settings(), Route::Settings, is_more(current)),
+    ];
+    let items = tabs
+        .into_iter()
+        .map(|(label, glyph, route, active)| Expanded::new(bottom_tab(app, label, glyph, route, active)).into())
+        .collect();
+    Container::new()
+        .color(Color::rgba(8, 8, 8, 235))
+        .child(
+            // The bar's background runs under the gesture area; its tabs stay above it.
+            SafeArea::new(SizedBox::new().height(BOTTOM_BAR_HEIGHT).child(hrow(items)))
+                .top(false)
+                .left(false)
+                .right(false),
+        )
+        .into()
+}
+
+fn bottom_tab(app: &App, label: &str, glyph: Glyph, route: Route, active: bool) -> Widget {
+    let color = if active { TEXT } else { MUTED };
+    let pill = Container::new()
+        .padding(EdgeInsets::symmetric(18.0, 4.0))
+        .decoration(
+            BoxDecoration::new()
+                .color(if active { GLASS_HOVER } else { Color::TRANSPARENT })
+                .border_radius(BorderRadius::all(Radius::circular(16.0))),
+        )
+        .child(icon(glyph, 22.0, color));
+    let content = Column::new(vec![
+        pill.into(),
+        gap(4.0),
+        text(label, 11.5, if active { FontWeight::W600 } else { FontWeight::W500 }, color).into(),
+    ])
+    .main_axis_alignment(MainAxisAlignment::Center);
+    let app = app.clone();
+    Widget::from(
+        GestureDetector::new(Container::new().color(Color::TRANSPARENT).child(content))
+            .on_tap(move || app.go(route)),
+    )
+    .accessibility_label(label)
+}
+
+fn more_chips(app: &App, current: Route) -> Widget {
+    let account = app.profile.read(|p| p.account.as_ref().map(|a| a.name.clone()));
+    let account = account.unwrap_or_else(|| "Sign in".to_owned());
+    let mut chips = vec![hgap(12.0)];
+    for (label, route) in [
+        ("Downloads", Route::Downloads),
+        ("Watch together", Route::Together),
+        ("Addons", Route::Addons),
+        ("Settings", Route::Settings),
+        (account.as_str(), Route::Account),
+    ] {
+        let active = route == current;
+        let app = app.clone();
+        let chip = Container::new()
+            .padding(EdgeInsets::symmetric(14.0, 8.0))
+            .decoration(
+                BoxDecoration::new()
+                    .color(if active { GLASS_HOVER } else { GLASS })
+                    .border_radius(BorderRadius::all(Radius::circular(18.0))),
+            )
+            .child(text(
+                label,
+                13.0,
+                if active { FontWeight::W600 } else { FontWeight::W500 },
+                if active { TEXT } else { MUTED },
+            ));
+        chips.push(
+            Widget::from(GestureDetector::new(chip).on_tap(move || app.go(route)))
+                .accessibility_label(label),
+        );
+        chips.push(hgap(8.0));
+    }
+    Padding::new(
+        EdgeInsets::only(0.0, 8.0, 0.0, 4.0),
+        SingleChildScrollView::new(row(chips)).scroll_direction(Axis::Horizontal),
+    )
+    .into()
+}
+
 fn nav_label(label: &str) -> Widget {
     Padding::new(
         EdgeInsets::only(16.0, 0.0, 0.0, 8.0),
@@ -204,6 +316,24 @@ fn toast(app: &App) -> Widget {
         None => SizedBox::shrink().into(),
     })
     .into()
+}
+
+/// Answers the system back button (Android) when no focused key handler
+/// took it, the way a Flutter app's `didPopRoute` observer does. Key
+/// handlers only hear back while something below the root listener holds
+/// focus; after a text field leaves the tree focus falls to the root scope,
+/// so back must not depend on it.
+pub(super) fn install_back_handler(app: &App) {
+    struct Back(App);
+    impl incular::widgets::BackGestureObserver for Back {
+        fn handle_pop_route(&self) -> bool {
+            let event =
+                KeyboardEvent { state: KeyState::Down, code: Code::BrowserBack, ..KeyboardEvent::default() };
+            handle_key(&self.0, &event)
+        }
+    }
+    // Lives as long as the application.
+    std::mem::forget(incular::widgets::add_back_gesture_observer(Back(app.clone())));
 }
 
 pub(super) fn handle_key(app: &App, event: &KeyboardEvent) -> bool {
@@ -351,9 +481,13 @@ pub fn root(app: &App) -> Widget {
                 Route::Account => island(app, account::screen),
                 _ => island(app, settings::screen),
             };
-            hrow(vec![sidebar(app, base), Expanded::new(page.wrap(screen)).into()])
-                .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .into()
+            if MOBILE {
+                compact_shell(app, base, page.wrap(screen))
+            } else {
+                hrow(vec![sidebar(app, base), Expanded::new(page.wrap(screen)).into()])
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .into()
+            }
         }
     };
 

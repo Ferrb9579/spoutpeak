@@ -15,24 +15,31 @@ const LANGUAGES: &[&str] = &[
     "tur", "pol", "dut",
 ];
 
+/// Narrower than this, a row's control goes under its label.
+const STACKED_ROW_WIDTH: f32 = 560.0;
+
 fn setting_row(label: &str, hint: &str, control: Widget) -> Widget {
-    Padding::new(
-        EdgeInsets::symmetric(0.0, 9.0),
+    let caption: Widget = col(vec![
+        text(label, 14.0, FontWeight::W500, TEXT).into(),
+        gap(2.0),
+        text(hint, 12.0, FontWeight::W400, FAINT).into(),
+    ])
+    .into();
+    let row = LayoutBuilder::new(move |_, constraints| {
+        if constraints.max_width() < STACKED_ROW_WIDTH {
+            return col(vec![caption.clone(), gap(10.0), control.clone()])
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .into();
+        }
         hrow(vec![
-            SizedBox::new()
-                .width(250.0)
-                .child(col(vec![
-                    text(label, 14.0, FontWeight::W500, TEXT).into(),
-                    gap(2.0),
-                    text(hint, 12.0, FontWeight::W400, FAINT).into(),
-                ]))
-                .into(),
+            SizedBox::new().width(250.0).child(caption.clone()).into(),
             hgap(20.0),
-            Expanded::new(Align::new(Alignment::CENTER_LEFT, control)).into(),
+            Expanded::new(Align::new(Alignment::CENTER_LEFT, control.clone())).into(),
         ])
-        .cross_axis_alignment(CrossAxisAlignment::Center),
-    )
-    .into()
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .into()
+    });
+    Padding::new(EdgeInsets::symmetric(0.0, 9.0), row).into()
 }
 
 fn choices<T: Copy + PartialEq + 'static>(
@@ -508,8 +515,25 @@ fn ai_card(app: &App, settings: &Settings) -> Widget {
 }
 
 fn playback_card(app: &App, settings: &Settings) -> Widget {
-    let ffmpeg_ok = crate::player::engine::tools().is_some();
     let mut children: Vec<Widget> = vec![titled(icons::play(), "Playback"), gap(6.0)];
+    if MOBILE {
+        // The players are desktop programs (ffmpeg, VLC, mpv); only the
+        // track preferences apply here.
+        children.push(muted("Video playback isn't available on this device yet."));
+        children.push(gap(4.0));
+        children.push(setting_row(
+            "Subtitles",
+            "Turned on automatically when available",
+            language_choices(app, &settings.subtitle_lang, true, |s, v| s.subtitle_lang = v),
+        ));
+        children.push(setting_row(
+            "Audio language",
+            "Preferred track when a file has several",
+            language_choices(app, &settings.audio_lang, false, |s, v| s.audio_lang = v),
+        ));
+        return card(col(children).cross_axis_alignment(CrossAxisAlignment::Stretch)).into();
+    }
+    let ffmpeg_ok = crate::player::engine::tools().is_some();
     children.push(setting_row(
         "Player",
         "Built-in plays inside the window",
@@ -992,37 +1016,37 @@ pub fn screen(app: &App) -> Widget {
         ])
         .cross_axis_alignment(CrossAxisAlignment::Stretch),
     );
+    let mut cards = vec![board_card(app, &settings), playback_card(app, &settings)];
+    // Phones have no local AI runtime, player keys, keyboard shortcuts,
+    // ffmpeg conversion or file manager to open.
+    if !MOBILE {
+        cards.extend([ai_card(app, &settings), controls_card(app, &settings)]);
+    }
+    cards.extend([
+        autoplay_card(app, &settings),
+        voice_card(app, &settings),
+        streaming_card(app, &settings),
+    ]);
+    if !MOBILE {
+        cards.extend([
+            downloads_card(app, settings.download_format),
+            shortcuts_card(),
+            open_card(app),
+            diagnostics_card(app),
+        ]);
+    }
+    cards.push(about.into());
+    let cards = cards
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, card)| (index > 0).then(|| gap(16.0)).into_iter().chain([card]))
+        .collect();
     page(
         "Settings",
         vec![],
         smooth(&app.controllers.settings, SingleChildScrollView::new(Padding::new(
             PAGE_PADDING,
-            col(vec![
-                board_card(app, &settings),
-                gap(16.0),
-                playback_card(app, &settings),
-                gap(16.0),
-                ai_card(app, &settings),
-                gap(16.0),
-                controls_card(app, &settings),
-                gap(16.0),
-                autoplay_card(app, &settings),
-                gap(16.0),
-                voice_card(app, &settings),
-                gap(16.0),
-                streaming_card(app, &settings),
-                gap(16.0),
-                downloads_card(app, settings.download_format),
-                gap(16.0),
-                shortcuts_card(),
-                gap(16.0),
-                open_card(app),
-                gap(16.0),
-                diagnostics_card(app),
-                gap(16.0),
-                about.into(),
-            ])
-            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            col(cards).cross_axis_alignment(CrossAxisAlignment::Stretch),
         ))
         .physics(motion::APP_SCROLLED)
         .controller(app.controllers.settings.clone())),

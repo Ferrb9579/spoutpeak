@@ -131,6 +131,18 @@ pub fn init() -> Option<Session> {
         tracing::warn!(%error, "Native crash capture could not be installed");
     }
     collect_system_info(base.with_extension("system.json"));
+    // Phones ship no ffmpeg; there is nothing to report.
+    if !crate::theme::MOBILE {
+        spawn_tool_probe();
+    }
+    Some(Session {
+        path: status_path,
+        started,
+    })
+}
+
+/// Logs the ffmpeg/ffprobe versions in the background.
+fn spawn_tool_probe() {
     let _ = std::thread::Builder::new()
         .name("diagnostics-tools".into())
         .spawn(|| {
@@ -155,10 +167,6 @@ pub fn init() -> Option<Session> {
                 tracing::warn!("FFmpeg or FFprobe was not found or could not start");
             }
         });
-    Some(Session {
-        path: status_path,
-        started,
-    })
 }
 
 fn install_panic_hook(path: PathBuf) {

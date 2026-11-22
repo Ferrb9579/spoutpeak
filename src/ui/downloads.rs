@@ -214,7 +214,9 @@ pub fn screen(app: &App) -> Widget {
             small_icon_button(icons::check(), Some("Clear finished"), Tone::Neutral, move || app.clear_finished_downloads())));
         trailing.push(hgap(16.0));
     }
-    trailing.extend([
+    // Phones keep downloads in the app's private storage, with no file
+    // manager to open it in.
+    if !crate::theme::MOBILE { trailing.extend([
         // On its own glass: it sits straight on the ambient backdrop, which
         // can be as light as the text.
         glass(13.0)
@@ -225,7 +227,7 @@ pub fn screen(app: &App) -> Widget {
         small_icon_button(icons::folder_open(), Some("Open folder"), Tone::Neutral, move || {
             open.open_download_folder()
         }),
-    ]);
+    ]); }
     let body: Widget = if items.is_empty() {
         Padding::new(
             PAGE_PADDING,

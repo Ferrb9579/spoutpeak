@@ -322,7 +322,7 @@ fn titles(stream: &Stream, meta: Option<&Meta>, video: Option<&Video>) -> (Strin
 }
 
 fn open_externally(target: &str) -> Result<(), String> {
-    open::that_detached(target).map_err(|e| format!("could not open {target}: {e}"))
+    crate::util::open_url(target).map_err(|e| format!("could not open {target}: {e}"))
 }
 
 fn find_program(names: &[&str], extra_dirs: &[&str]) -> Option<std::path::PathBuf> {
@@ -551,6 +551,12 @@ impl App {
         video: Option<Video>,
         torrent: bool,
     ) {
+        // Every player here (built-in ffmpeg, VLC, mpv, a custom program)
+        // runs as a desktop process; phones need a native media backend.
+        if crate::theme::MOBILE {
+            self.notify("Video playback isn't available on this device yet");
+            return;
+        }
         let settings = self.profile.peek(|p| p.settings.clone());
         let headers: Vec<(String, String)> = stream
             .behavior_hints
