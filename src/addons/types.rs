@@ -285,13 +285,6 @@ impl Manifest {
         }
         false
     }
-
-    pub fn has_resource(&self, resource: &str) -> bool {
-        self.resources.iter().any(|entry| match entry {
-            ManifestResource::Short(name) => name == resource,
-            ManifestResource::Full { name, .. } => name == resource,
-        })
-    }
 }
 
 /// An installed addon: where it lives plus its manifest.
@@ -609,15 +602,14 @@ pub enum StreamSource {
 impl Stream {
     pub fn source(&self) -> StreamSource {
         if let Some(url) = &self.url {
-            if url.starts_with("magnet:") {
-                if let Some(hash) = magnet_info_hash(url) {
+            if url.starts_with("magnet:")
+                && let Some(hash) = magnet_info_hash(url) {
                     return StreamSource::Torrent {
                         info_hash: hash,
                         file_idx: self.file_idx,
                         trackers: magnet_trackers(url),
                     };
                 }
-            }
             return StreamSource::Url(url.clone());
         }
         if let Some(hash) = &self.info_hash {
@@ -695,11 +687,10 @@ impl Subtitle {
         let mut details: Vec<String> = ["releaseFormat", "releaseGroup"].iter()
             .filter_map(|key| self.other.get(*key).and_then(Value::as_str).filter(|value| !value.is_empty()))
             .map(str::to_owned).collect();
-        if details.is_empty() {
-            if let Some(label) = self.other.get("label").and_then(Value::as_str).or_else(|| self.release_name()) {
+        if details.is_empty()
+            && let Some(label) = self.other.get("label").and_then(Value::as_str).or_else(|| self.release_name()) {
                 details.push(label.to_owned());
             }
-        }
         if let Some(fps) = self.other.get("fpsMilli").and_then(Value::as_f64).filter(|fps| *fps > 0.0) {
             details.push(format!("{:.3} fps", fps / 1000.0));
         }
@@ -731,12 +722,6 @@ pub struct StreamsResponse {
 pub struct SubtitlesResponse {
     #[serde(default, deserialize_with = "lenient_vec")]
     pub subtitles: Vec<Subtitle>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct AddonCatalogResponse {
-    #[serde(default, deserialize_with = "lenient_vec")]
-    pub addons: Vec<Descriptor>,
 }
 
 // ----------------------------------------------------------------- library
@@ -838,17 +823,6 @@ impl PlaylistEntry {
             kind: meta.kind.clone(),
             poster: meta.poster.clone(),
             poster_shape: meta.poster_shape.clone(),
-        }
-    }
-
-    pub fn as_meta(&self) -> Meta {
-        Meta {
-            id: Some(self.id.clone()),
-            kind: self.kind.clone(),
-            name: Some(self.name.clone()),
-            poster: self.poster.clone(),
-            poster_shape: self.poster_shape.clone(),
-            ..Meta::default()
         }
     }
 }

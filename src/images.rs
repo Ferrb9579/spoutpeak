@@ -4,7 +4,7 @@
 
 use crate::state::spawn;
 use crate::addons::http;
-use crate::util::{cache_dir, hash_hex};
+use crate::util::{Hold, cache_dir, hash_hex};
 use incular::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -102,8 +102,8 @@ fn load_signal(
     spawn(
         async move {
             let handle = load(&url, max_width, shape, blur).await;
-            if handle.is_none() && std::env::var_os("SPOUTPEAK_DEBUG").is_some() {
-                eprintln!("[image] failed: {url}");
+            if handle.is_none() {
+                tracing::debug!(%url, "Could not load an image");
             }
             handle
         },
@@ -133,14 +133,13 @@ fn host_of(url: &str) -> String {
 
 fn host_is_down(host: &str) -> bool {
     host_health()
-        .lock()
-        .unwrap()
+        .hold()
         .get(host)
         .is_some_and(|(failures, since)| *failures >= 3 && since.elapsed() < Duration::from_secs(90))
 }
 
 fn record_host(host: &str, reachable: bool) {
-    let mut health = host_health().lock().unwrap();
+    let mut health = host_health().hold();
     if reachable {
         health.remove(host);
     } else {
@@ -164,7 +163,7 @@ async fn load(url: &str, max_width: u32, shape: Option<Shape>, blur: bool) -> Op
             if host_is_down(&host) {
                 return None;
             }
-            let response = match http().get(url).timeout(Duration::from_secs(8)).send().await {
+            let response = match http().ok()?.get(url).timeout(Duration::from_secs(8)).send().await {
                 Ok(response) => {
                     record_host(&host, true);
                     response

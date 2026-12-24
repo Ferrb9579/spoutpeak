@@ -8,7 +8,9 @@
 //! it. Downloaded pieces stay in a cache for faster replays, limited by size
 //! and by how long ago each torrent was last played.
 
+use crate::error::Cause;
 use crate::store::{ReadAhead, TorrentSettings};
+use crate::util::Hold as _;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, RawQuery, State};
@@ -63,6 +65,96 @@ const VIDEO_EXTENSIONS: &[&str] = &[
 
 type Handle = Arc<ManagedTorrent>;
 
+/// Why a torrent can't be streamed or downloaded.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum TorrentError {
+    #[error("invalid info hash")]
+    InvalidHash,
+    #[error("could not open a local port: {0}")]
+    Port(Cause),
+    #[error("cannot create the torrent cache: {0}")]
+    Cache(Cause),
+    #[error("could not start the torrent engine: {0}")]
+    Engine(Cause),
+    #[error("no peers sent the torrent's details in time")]
+    NoPeers,
+    #[error("could not open the torrent: {0}")]
+    Open(Cause),
+    #[error("the torrent was not added")]
+    NotAdded,
+    #[error("the torrent has no such file")]
+    NoSuchFile,
+    #[error("the torrent has no video file")]
+    NoVideo,
+    #[error("could not start the torrent: {0}")]
+    Prepare(Cause),
+    #[error("could not read the torrent: {0}")]
+    Read(Cause),
+    #[error("the torrent closed unexpectedly")]
+    Closed,
+    #[error("torrent error: {0}")]
+    Failed(String),
+    #[error("the torrent lost its file list")]
+    NoFileList,
+    #[error("cancelled")]
+    Cancelled,
+    #[error("a background task stopped: {0}")]
+    Task(Cause),
+}
+
+impl TorrentError {
+    /// How the local server tells the player.
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::InvalidHash => StatusCode::BAD_REQUEST,
+            Self::NoSuchFile | Self::NoVideo | Self::Closed => StatusCode::NOT_FOUND,
+            Self::NoPeers | Self::Open(_) | Self::NotAdded => StatusCode::BAD_GATEWAY,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+}
+
+impl IntoResponse for TorrentError {
+    fn into_response(self) -> Response {
+        (self.status(), self.to_string()).into_response()
+    }
+}
+
+/// A torrent's info hash. Addons supply these and they name folders that
+/// get created and deleted, so only a real one (40 hex digits) becomes an
+/// `InfoHash`. Shows in lower case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InfoHash(Id20);
+
+impl FromStr for InfoHash {
+    type Err = TorrentError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        // `Id20` also reads base32, which nothing here uses.
+        if text.len() != 40 {
+            return Err(TorrentError::InvalidHash);
+        }
+        Id20::from_str(text).map(Self).map_err(|_| TorrentError::InvalidHash)
+    }
+}
+
+impl std::fmt::Display for InfoHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.as_string())
+    }
+}
+
+impl InfoHash {
+    fn id(self) -> TorrentIdOrHash {
+        TorrentIdOrHash::Hash(self.0)
+    }
+
+    /// This torrent's folder in `parent`.
+    fn folder(self, parent: &FsPath) -> PathBuf {
+        parent.join(self.to_string())
+    }
+}
+
 // ------------------------------------------------------------- public API
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -94,9 +186,9 @@ pub struct PeerInfo {
 /// Only connected peers, read on demand while the player dialog is open.
 pub fn peers(info_hash: &str) -> Vec<PeerInfo> {
     let Some(engine) = ENGINE.get() else { return Vec::new() };
-    let Ok((_, hash)) = parse_hash(info_hash) else { return Vec::new() };
+    let Ok(hash) = info_hash.parse::<InfoHash>() else { return Vec::new() };
     let api = librqbit::Api::new(engine.session.clone(), None);
-    let Ok(snapshot) = api.api_peer_stats(TorrentIdOrHash::Hash(hash), Default::default()) else {
+    let Ok(snapshot) = api.api_peer_stats(hash.id(), Default::default()) else {
         return Vec::new();
     };
     let mut peers: Vec<_> = snapshot.peers.into_iter().map(|(address, stats)| PeerInfo {
@@ -154,14 +246,14 @@ impl TorrentProfile {
 }
 
 /// Starts the engine (idempotent; a failed start can be retried).
-pub async fn start() -> Result<(), String> {
+pub async fn start() -> Result<(), TorrentError> {
     engine().await.map(|_| ())
 }
 
 /// Applies changed settings. The speed cap applies at once, the peer limit
 /// to torrents opened from now on, the cache limits at the next cleanup.
 pub fn configure(settings: &TorrentSettings) {
-    *config().lock().unwrap() = settings.clone();
+    *config().hold() = settings.clone();
     if let Some(engine) = ENGINE.get() {
         engine.session.set_encryption(settings.encryption);
         engine.session.ratelimits.set_download_bps(speed_cap(settings));
@@ -174,19 +266,15 @@ pub async fn stream_url(
     info_hash: &str,
     file_idx: Option<u32>,
     trackers: &[String],
-) -> Result<String, String> {
+) -> Result<String, TorrentError> {
     let engine = engine().await?;
-    let (hash, id) = parse_hash(info_hash)?;
+    let hash: InfoHash = info_hash.parse()?;
     let wanted = file_idx.map(|i| i as usize);
-    let handle = engine.torrent(&hash, id, trackers.to_vec(), wanted, None, false).await?;
+    let handle = engine.torrent(hash, trackers.to_vec(), wanted, None, false).await?;
     let files = file_list(&handle);
-    let index = match wanted {
-        Some(index) if index < files.len() => index,
-        Some(_) => return Err("the torrent has no such file".into()),
-        None => guess_video(&files).ok_or("the torrent has no video file")?,
-    };
+    let (index, _) = pick_file(&files, wanted)?;
     engine.prepare(&handle, index, false).await?;
-    engine.watch(&hash, &handle, index);
+    engine.watch(hash, &handle, index);
     let mut url = format!("{}/{hash}/{index}", engine.base);
     if !trackers.is_empty() {
         let query = trackers
@@ -203,20 +291,13 @@ pub async fn stream_url(
 /// a read-ahead set in seconds can be turned into bytes.
 pub fn set_duration(url: &str, seconds: f64) {
     let Some(engine) = ENGINE.get() else { return };
-    let Some((hash, file)) = url
-        .strip_prefix(&engine.base)
-        .and_then(|path| path.split('?').next())
-        .and_then(|path| path.trim_start_matches('/').split_once('/'))
-    else {
-        return;
-    };
-    let Ok(file) = file.parse::<usize>() else { return };
-    let torrents = engine.torrents.lock().unwrap();
-    if let Some(watcher) = torrents.get(hash).and_then(|e| e.watchers.get(&file))
+    let Some((hash, file)) = engine.stream_of(url) else { return };
+    let torrents = engine.torrents.hold();
+    if let Some(watcher) = torrents.get(&hash).and_then(|e| e.watchers.get(&file))
         && seconds.is_finite()
         && seconds > 0.0
     {
-        *watcher.readahead.duration.lock().unwrap() = Some(seconds);
+        *watcher.readahead.duration.hold() = Some(seconds);
     }
 }
 
@@ -224,19 +305,14 @@ pub fn set_duration(url: &str, seconds: f64) {
 /// Metadata discovery has no managed torrent yet, so it returns `None`.
 pub fn stats(source: &str) -> Option<TorrentStats> {
     let engine = ENGINE.get()?;
-    let (hash, file) = if let Some(path) = source.strip_prefix(&engine.base) {
-        let (hash, file) = path.split('?').next()?.trim_start_matches('/').split_once('/')?;
-        (hash.to_owned(), Some(file.parse::<usize>().ok()?))
-    } else {
-        (parse_hash(source).ok()?.0, None)
+    let (hash, file) = match engine.stream_of(source) {
+        Some((hash, file)) => (hash, Some(file)),
+        None => (source.parse::<InfoHash>().ok()?, None),
     };
-    let handle = engine.lookup(&hash).or_else(|| {
-        let (_, id) = parse_hash(&hash).ok()?;
-        engine.session.get(TorrentIdOrHash::Hash(id))
-    })?;
+    let handle = engine.lookup(hash).or_else(|| engine.session.get(hash.id()))?;
     let stats = handle.stats();
     let live = stats.live.as_ref();
-    let file_len = file.and_then(|file| file_list(&handle).get(file).map(|f| f.1)).unwrap_or(0);
+    let file_len = file.and_then(|file| file_list(&handle).get(file).map(|f| f.len)).unwrap_or(0);
     let done = file.and_then(|file| stats.file_progress.get(file).copied()).unwrap_or(0);
     Some(TorrentStats {
         peers: live.map_or(0, |l| u64::from(l.snapshot.peer_stats.live)),
@@ -292,9 +368,7 @@ pub fn cache_folder() -> PathBuf {
 /// even while most of their contents are still missing.
 pub fn completed_stream_file(url: &str) -> Option<PathBuf> {
     let engine = ENGINE.get()?;
-    let path = url.strip_prefix(&format!("{}/", engine.base))?.split('?').next()?;
-    let (hash, index) = path.split_once('/')?;
-    let index = index.parse::<usize>().ok()?;
+    let (hash, index) = engine.stream_of(url)?;
     let handle = engine.lookup(hash)?;
     let metadata = handle.metadata.load_full()?;
     let file = metadata.file_infos.get(index)?;
@@ -310,16 +384,16 @@ pub fn completed_stream_file(url: &str) -> Option<PathBuf> {
 
 /// Deletes every cached torrent that is not being streamed or downloaded
 /// right now, and returns the disk space freed.
-pub async fn clear_cache() -> Result<u64, String> {
+pub async fn clear_cache() -> Result<u64, TorrentError> {
     match ENGINE.get() {
         Some(engine) => {
             let busy = engine.busy();
             let root = engine.root.clone();
             let victims = tokio::task::spawn_blocking(move || {
-                scan_cache(&root).into_iter().filter(|f| !busy.contains(&f.hash)).collect()
+                scan_cache(&root).into_iter().filter(|f| !busy.contains(&f.name)).collect()
             })
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| TorrentError::Task(Cause::new(e)))?;
             Ok(engine.evict(victims).await)
         }
         None => tokio::task::spawn_blocking(|| {
@@ -330,7 +404,7 @@ pub async fn clear_cache() -> Result<u64, String> {
                 .sum()
         })
         .await
-        .map_err(|e| e.to_string()),
+        .map_err(|e| TorrentError::Task(Cause::new(e))),
     }
 }
 
@@ -381,53 +455,49 @@ pub async fn download_file(
     staging: &FsPath,
     cancel: &AtomicBool,
     progress: impl Fn(DownloadProgress),
-) -> Result<Downloaded, String> {
+) -> Result<Downloaded, TorrentError> {
     let engine = engine().await?;
-    let (hash, id) = parse_hash(info_hash)?;
-    let cached = engine.root.join(&hash);
-    let folder = if cached.is_dir() { cached } else { staging.join(&hash) };
+    let hash: InfoHash = info_hash.parse()?;
+    let cached = hash.folder(&engine.root);
+    let folder = if cached.is_dir() { cached } else { hash.folder(staging) };
     let wanted = file_idx.map(|i| i as usize);
     let handle = engine
-        .torrent(&hash, id, trackers.to_vec(), wanted, Some(folder), true)
+        .torrent(hash, trackers.to_vec(), wanted, Some(folder), true)
         .await?;
     let files = file_list(&handle);
-    let index = match wanted {
-        Some(index) if index < files.len() => index,
-        Some(_) => return Err("the torrent has no such file".into()),
-        None => guess_video(&files).ok_or("the torrent has no video file")?,
-    };
-    let (name, total, _) = files[index].clone();
+    let (index, file) = pick_file(&files, wanted)?;
+    let total = file.len;
     engine.prepare(&handle, index, true).await?;
-    let Some((active, last_used)) = engine.counters(&hash) else {
-        return Err("the torrent closed unexpectedly".into());
+    let Some((active, last_used)) = engine.counters(hash) else {
+        return Err(TorrentError::Closed);
     };
-    let _hold = Hold::new(active, last_used);
+    let in_use = InUse::new(active, last_used);
     loop {
         if cancel.load(Ordering::Acquire) {
             // Back to streaming only: deselect the file so a player still
             // using it fetches just what it reads, and stop altogether if
             // nobody is. Pieces so far stay on disk for Resume.
             engine.deselect(&handle, index).await;
-            if _hold.active.load(Ordering::SeqCst) == 1 {
+            if in_use.active.load(Ordering::SeqCst) == 1 {
                 let _ = engine.session.pause(&handle).await;
             }
-            return Err("cancelled".into());
+            return Err(TorrentError::Cancelled);
         }
         let stats = handle.stats();
         if let Some(error) = stats.error {
-            return Err(format!("torrent error: {error}"));
+            return Err(TorrentError::Failed(error.to_string()));
         }
         let received = stats.file_progress.get(index).copied().unwrap_or(0);
         let live = stats.live.as_ref();
         let speed = live.map_or(0.0, |l| l.download_speed.as_bytes() as f64);
         let swarm = live.map(|l| {
             let peers = &l.snapshot.peer_stats;
-            let limit = config().lock().unwrap().max_connections;
+            let limit = config().hold().max_connections;
             Swarm {
-                peers: peers.live as u32,
-                seeders: peers.live_seeders as u32,
-                connecting: peers.connecting as u32,
-                discovered: peers.seen as u32,
+                peers: peers.live,
+                seeders: peers.live_seeders,
+                connecting: peers.connecting,
+                discovered: peers.seen,
                 limit: (limit > 0).then_some(limit),
             }
         });
@@ -442,42 +512,41 @@ pub async fn download_file(
             .metadata
             .load_full()
             .and_then(|m| m.file_infos.get(index).map(|f| f.relative_filename.clone()))
-            .ok_or("the torrent lost its file list")?,
+            .ok_or(TorrentError::NoFileList)?,
     );
-    let name = name.rsplit('/').next().unwrap_or(&name).to_owned();
+    let name = file.name.rsplit('/').next().unwrap_or(&file.name).to_owned();
     Ok(Downloaded { path, name })
 }
 
 /// The download of `info_hash` has been saved (or deleted): its staging
 /// copy can go once nothing streams from it any more.
-pub fn finish_download(info_hash: &str, staging: &FsPath) {
-    let hash = info_hash.to_ascii_lowercase();
+pub fn finish_download(hash: InfoHash, staging: &FsPath) {
     let open = ENGINE.get().and_then(|engine| {
-        let torrents = engine.torrents.lock().unwrap();
+        let torrents = engine.torrents.hold();
         torrents.get(&hash).map(|e| e.discard.store(true, Ordering::SeqCst))
     });
     if open.is_none() {
-        let _ = std::fs::remove_dir_all(staging.join(&hash));
+        let _ = std::fs::remove_dir_all(hash.folder(staging));
     }
 }
 
 /// Counts a running download (or open stream) against its torrent.
-struct Hold {
+struct InUse {
     active: Arc<AtomicUsize>,
     last_used: Arc<Mutex<Instant>>,
 }
 
-impl Hold {
+impl InUse {
     fn new(active: Arc<AtomicUsize>, last_used: Arc<Mutex<Instant>>) -> Self {
         active.fetch_add(1, Ordering::SeqCst);
         Self { active, last_used }
     }
 }
 
-impl Drop for Hold {
+impl Drop for InUse {
     fn drop(&mut self) {
         self.active.fetch_sub(1, Ordering::SeqCst);
-        *self.last_used.lock().unwrap() = Instant::now();
+        *self.last_used.hold() = Instant::now();
     }
 }
 
@@ -490,7 +559,7 @@ fn config() -> &'static Mutex<TorrentSettings> {
     CONFIG.get_or_init(|| Mutex::new(TorrentSettings::default()))
 }
 
-async fn engine() -> Result<&'static Arc<Engine>, String> {
+async fn engine() -> Result<&'static Arc<Engine>, TorrentError> {
     ENGINE.get_or_try_init(launch).await
 }
 
@@ -531,9 +600,9 @@ struct Engine {
     root: PathBuf,
     /// `http://127.0.0.1:<port>/<token>`.
     base: String,
-    torrents: Mutex<HashMap<String, Entry>>,
+    torrents: Mutex<HashMap<InfoHash, Entry>>,
     /// Serialises adding the same torrent from concurrent requests.
-    adding: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    adding: Mutex<HashMap<InfoHash, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// 128 random bits from the OS-seeded hasher keys, as hex.
@@ -547,16 +616,16 @@ fn random_token() -> String {
     format!("{:016x}{:016x}", part(), part())
 }
 
-async fn launch() -> Result<Arc<Engine>, String> {
+async fn launch() -> Result<Arc<Engine>, TorrentError> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
-        .map_err(|e| format!("could not open a local port: {e}"))?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        .map_err(|e| TorrentError::Port(Cause::new(e)))?;
+    let port = listener.local_addr().map_err(|e| TorrentError::Port(Cause::new(e)))?.port();
     let token = random_token();
 
     let root = cache_folder();
-    std::fs::create_dir_all(&root).map_err(|e| format!("cannot create the torrent cache: {e}"))?;
-    let settings = config().lock().unwrap().clone();
+    std::fs::create_dir_all(&root).map_err(|e| TorrentError::Cache(Cause::new(e)))?;
+    let settings = config().hold().clone();
     // Listening matters as much as dialling out: most of a swarm is behind
     // NAT and only reachable when it connects to us, and many clients
     // prefer uTP, which librqbit only speaks (both ways) with a uTP socket.
@@ -596,7 +665,7 @@ async fn launch() -> Result<Arc<Engine>, String> {
         Ok(session) => session,
         Err(_) => Session::new_with_opts(root.clone(), options(false, 0))
             .await
-            .map_err(|e| format!("could not start the torrent engine: {e:#}"))?,
+            .map_err(|e| TorrentError::Engine(Cause::new(e)))?,
     };
 
     let engine = Arc::new(Engine {
@@ -630,19 +699,18 @@ fn speed_cap(settings: &TorrentSettings) -> Option<NonZeroU32> {
         .and_then(|bps| NonZeroU32::new(bps.min(u64::from(u32::MAX)) as u32))
 }
 
-fn parse_hash(hash: &str) -> Result<(String, Id20), String> {
-    let hash = hash.to_ascii_lowercase();
-    if hash.len() != 40 {
-        return Err("expected a 40-character info hash".into());
-    }
-    Id20::from_str(&hash).map(|id| (hash, id)).map_err(|_| "invalid info hash".into())
-}
-
 impl Engine {
-    fn lookup(&self, hash: &str) -> Option<Handle> {
-        let torrents = self.torrents.lock().unwrap();
-        let entry = torrents.get(&hash.to_ascii_lowercase())?;
-        *entry.last_used.lock().unwrap() = Instant::now();
+    /// The torrent and file index behind one of our stream URLs.
+    fn stream_of(&self, url: &str) -> Option<(InfoHash, usize)> {
+        let path = url.strip_prefix(&self.base)?.split('?').next()?;
+        let (hash, file) = path.trim_start_matches('/').split_once('/')?;
+        Some((hash.parse().ok()?, file.parse().ok()?))
+    }
+
+    fn lookup(&self, hash: InfoHash) -> Option<Handle> {
+        let torrents = self.torrents.hold();
+        let entry = torrents.get(&hash)?;
+        *entry.last_used.hold() = Instant::now();
         Some(entry.handle.clone())
     }
 
@@ -657,27 +725,26 @@ impl Engine {
     /// until [`Engine::prepare`] picks one.
     async fn torrent(
         &self,
-        hash: &str,
-        id: Id20,
+        hash: InfoHash,
         trackers: Vec<String>,
         file: Option<usize>,
         folder: Option<PathBuf>,
         download: bool,
-    ) -> Result<Handle, String> {
+    ) -> Result<Handle, TorrentError> {
         if let Some(handle) = self.lookup(hash) {
             return Ok(handle);
         }
-        let lock = self.adding.lock().unwrap().entry(hash.to_owned()).or_default().clone();
+        let lock = self.adding.hold().entry(hash).or_default().clone();
         let _adding = lock.lock().await;
         if let Some(handle) = self.lookup(hash) {
             return Ok(handle);
         }
-        let folder = folder.unwrap_or_else(|| self.root.join(hash));
+        let folder = folder.unwrap_or_else(|| hash.folder(&self.root));
         let staging = (!folder.starts_with(&self.root)).then(|| folder.clone());
-        if let Some(handle) = self.session.get(TorrentIdOrHash::Hash(id)) {
+        if let Some(handle) = self.session.get(hash.id()) {
             return Ok(self.remember(hash, handle, staging));
         }
-        let settings = config().lock().unwrap().clone();
+        let settings = config().hold().clone();
         let options = AddTorrentOptions {
             paused: download && file.is_none(),
             only_files: Some(if download { file.into_iter().collect() } else { Vec::new() }),
@@ -694,18 +761,18 @@ impl Engine {
             self.session.add_torrent(AddTorrent::from_url(magnet), Some(options)),
         )
         .await
-        .map_err(|_| "no peers sent the torrent's details in time".to_owned())?
-        .map_err(|e| format!("could not open the torrent: {e:#}"))?;
-        let handle = added.into_handle().ok_or("the torrent was not added")?;
+        .map_err(|_| TorrentError::NoPeers)?
+        .map_err(|e| TorrentError::Open(Cause::new(e)))?;
+        let handle = added.into_handle().ok_or(TorrentError::NotAdded)?;
         Ok(self.remember(hash, handle, staging))
     }
 
-    fn remember(&self, hash: &str, handle: Handle, staging: Option<PathBuf>) -> Handle {
+    fn remember(&self, hash: InfoHash, handle: Handle, staging: Option<PathBuf>) -> Handle {
         if staging.is_none() {
-            mark_used(&self.root.join(hash));
+            mark_used(&hash.folder(&self.root));
         }
-        self.torrents.lock().unwrap().insert(
-            hash.to_owned(),
+        self.torrents.hold().insert(
+            hash,
             Entry {
                 handle: handle.clone(),
                 active: Arc::new(AtomicUsize::new(0)),
@@ -720,8 +787,9 @@ impl Engine {
 
     /// Makes sure the torrent is running, and for a download that `file` is
     /// selected so all of it comes in.
-    async fn prepare(&self, handle: &Handle, file: usize, download: bool) -> Result<(), String> {
-        handle.wait_until_initialized().await.map_err(|e| format!("{e:#}"))?;
+    async fn prepare(&self, handle: &Handle, file: usize, download: bool) -> Result<(), TorrentError> {
+        let failed = |e| TorrentError::Prepare(Cause::new(e));
+        handle.wait_until_initialized().await.map_err(failed)?;
         let current = handle.only_files();
         if download && current.as_ref().is_none_or(|files| !files.contains(&file)) {
             let mut files: HashSet<usize> = current.unwrap_or_default().into_iter().collect();
@@ -729,10 +797,10 @@ impl Engine {
             self.session
                 .update_only_files(handle, &files)
                 .await
-                .map_err(|e| format!("{e:#}"))?;
+                .map_err(failed)?;
         }
         if handle.is_paused() {
-            self.session.unpause(handle).await.map_err(|e| format!("{e:#}"))?;
+            self.session.unpause(handle).await.map_err(failed)?;
         }
         Ok(())
     }
@@ -748,13 +816,13 @@ impl Engine {
     }
 
     /// Starts read-ahead for `file` of `hash`, once.
-    fn watch(&self, hash: &str, handle: &Handle, file: usize) -> Option<Arc<Readahead>> {
-        let mut torrents = self.torrents.lock().unwrap();
-        let entry = torrents.get_mut(hash)?;
+    fn watch(&self, hash: InfoHash, handle: &Handle, file: usize) -> Option<Arc<Readahead>> {
+        let mut torrents = self.torrents.hold();
+        let entry = torrents.get_mut(&hash)?;
         if let Some(watcher) = entry.watchers.get(&file) {
             return Some(watcher.readahead.clone());
         }
-        let len = file_list(handle).get(file)?.1;
+        let len = file_list(handle).get(file)?.len;
         let readahead = Arc::new(Readahead::default());
         let task = tokio::spawn(run_readahead(readahead.clone(), handle.clone(), file, len));
         entry.watchers.insert(file, Watcher { readahead: readahead.clone(), task });
@@ -767,26 +835,26 @@ impl Engine {
         let _ = self.session.delete(TorrentIdOrHash::Id(entry.handle.id()), false).await;
     }
 
-    fn counters(&self, hash: &str) -> Option<(Arc<AtomicUsize>, Arc<Mutex<Instant>>)> {
-        let torrents = self.torrents.lock().unwrap();
-        let entry = torrents.get(hash)?;
+    fn counters(&self, hash: InfoHash) -> Option<(Arc<AtomicUsize>, Arc<Mutex<Instant>>)> {
+        let torrents = self.torrents.hold();
+        let entry = torrents.get(&hash)?;
         Some((entry.active.clone(), entry.last_used.clone()))
     }
 
     /// Stops torrents nobody is watching and trims the cache to its limit.
     async fn housekeeping(&self) {
         let idle: Vec<Entry> = {
-            let mut torrents = self.torrents.lock().unwrap();
-            let hashes: Vec<String> = torrents
+            let mut torrents = self.torrents.hold();
+            let hashes: Vec<InfoHash> = torrents
                 .iter()
                 .filter(|(_, e)| {
                     let unused = e.active.load(Ordering::SeqCst) == 0;
                     // A finished download's staging copy goes right away.
                     let expired = e.discard.load(Ordering::SeqCst)
-                        || e.last_used.lock().unwrap().elapsed() > IDLE_AFTER;
+                        || e.last_used.hold().elapsed() > IDLE_AFTER;
                     unused && expired
                 })
-                .map(|(hash, _)| hash.clone())
+                .map(|(hash, _)| *hash)
                 .collect();
             hashes.iter().filter_map(|h| torrents.remove(h)).collect()
         };
@@ -807,13 +875,13 @@ impl Engine {
             mark_used(&self.root.join(hash));
         }
         let (limit, max_age) = {
-            let config = config().lock().unwrap();
+            let config = config().hold();
             (config.cache_size, config.cache_max_age_days)
         };
         if limit.is_none() && max_age.is_none() {
             return;
         }
-        let open: HashSet<String> = self.torrents.lock().unwrap().keys().cloned().collect();
+        let open: HashSet<String> = self.torrents.hold().keys().map(InfoHash::to_string).collect();
         let root = self.root.clone();
         let victims = tokio::task::spawn_blocking(move || {
             cache_victims(scan_cache(&root), limit, max_age, &busy, &open)
@@ -823,14 +891,13 @@ impl Engine {
         self.evict(victims).await;
     }
 
-    /// Hashes of the torrents being read or downloaded right now.
+    /// Folder names of the torrents being read or downloaded right now.
     fn busy(&self) -> HashSet<String> {
         self.torrents
-            .lock()
-            .unwrap()
+            .hold()
             .iter()
             .filter(|(_, e)| e.active.load(Ordering::SeqCst) > 0)
-            .map(|(hash, _)| hash.clone())
+            .map(|(hash, _)| hash.to_string())
             .collect()
     }
 
@@ -841,13 +908,16 @@ impl Engine {
     async fn evict(&self, victims: Vec<CachedTorrent>) -> u64 {
         let mut freed = 0;
         for victim in victims {
-            let open = {
-                let mut torrents = self.torrents.lock().unwrap();
-                match torrents.get(&victim.hash) {
+            // A folder of another name can't belong to an open torrent.
+            let open = if let Ok(hash) = victim.name.parse::<InfoHash>() {
+                let mut torrents = self.torrents.hold();
+                match torrents.get(&hash) {
                     Some(e) if e.active.load(Ordering::SeqCst) > 0 => continue,
-                    Some(_) => torrents.remove(&victim.hash),
+                    Some(_) => torrents.remove(&hash),
                     None => None,
                 }
+            } else {
+                None
             };
             if let Some(entry) = open {
                 self.close(entry).await;
@@ -884,7 +954,8 @@ fn mark_used(folder: &FsPath) {
 
 /// One torrent folder in the cache.
 struct CachedTorrent {
-    hash: String,
+    /// The folder's name: the info hash, in lower case.
+    name: String,
     path: PathBuf,
     /// Space it takes on disk.
     size: u64,
@@ -915,8 +986,8 @@ fn scan_cache(root: &FsPath) -> Vec<CachedTorrent> {
         .map(|e| {
             let (mut size, mut last_used) = (0, SystemTime::UNIX_EPOCH);
             walk(&e.path(), &mut size, &mut last_used);
-            let hash = e.file_name().to_string_lossy().to_ascii_lowercase();
-            CachedTorrent { hash, path: e.path(), size, last_used }
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            CachedTorrent { name, path: e.path(), size, last_used }
         })
         .collect()
 }
@@ -938,14 +1009,14 @@ fn cache_victims(
     let now = SystemTime::now();
     let expired = |t: &CachedTorrent| match max_age_days {
         None => false,
-        Some(0) => !open.contains(&t.hash),
+        Some(0) => !open.contains(&t.name),
         Some(days) => now.duration_since(t.last_used).is_ok_and(|age| age > DAY * days),
     };
     let mut total: u64 = cached.iter().map(|t| t.size).sum();
     cached.sort_by_key(|t| t.last_used);
     let mut victims = Vec::new();
     for torrent in cached {
-        if busy.contains(&torrent.hash) {
+        if busy.contains(&torrent.name) {
             continue;
         }
         if expired(&torrent) || limit.is_some_and(|limit| total > limit) {
@@ -991,8 +1062,17 @@ fn size_on_disk(_path: &FsPath, len: u64) -> u64 {
 
 // ------------------------------------------------------------- files
 
-/// (name with `/` separators, length, is padding) for every file.
-fn file_list(handle: &Handle) -> Vec<(String, u64, bool)> {
+/// A file of a torrent.
+#[derive(Clone, Debug)]
+struct TorrentFile {
+    /// Path inside the torrent, with `/` separators.
+    name: String,
+    len: u64,
+    /// Filler between files, not content.
+    padding: bool,
+}
+
+fn file_list(handle: &Handle) -> Vec<TorrentFile> {
     let Some(metadata) = handle.metadata.load_full() else {
         return Vec::new();
     };
@@ -1006,21 +1086,28 @@ fn file_list(handle: &Handle) -> Vec<(String, u64, bool)> {
                 .map(|c| c.as_os_str().to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
                 .join("/");
-            (name, f.len, f.attrs.padding)
+            TorrentFile { name, len: f.len, padding: f.attrs.padding }
         })
         .collect()
 }
 
-fn guess_video(files: &[(String, u64, bool)]) -> Option<usize> {
+/// The `wanted` file and its index, or the largest video without one.
+fn pick_file(files: &[TorrentFile], wanted: Option<usize>) -> Result<(usize, &TorrentFile), TorrentError> {
+    match wanted {
+        Some(index) => files.get(index).map(|file| (index, file)).ok_or(TorrentError::NoSuchFile),
+        None => largest_video(files).ok_or(TorrentError::NoVideo),
+    }
+}
+
+fn largest_video(files: &[TorrentFile]) -> Option<(usize, &TorrentFile)> {
     files
         .iter()
         .enumerate()
-        .filter(|(_, (name, _, padding))| {
-            let lower = name.to_ascii_lowercase();
-            !padding && VIDEO_EXTENSIONS.iter().any(|ext| lower.ends_with(&format!(".{ext}")))
+        .filter(|(_, file)| {
+            let lower = file.name.to_ascii_lowercase();
+            !file.padding && VIDEO_EXTENSIONS.iter().any(|ext| lower.ends_with(&format!(".{ext}")))
         })
-        .max_by_key(|(_, (_, len, _))| *len)
-        .map(|(i, _)| i)
+        .max_by_key(|(_, file)| file.len)
 }
 
 fn mime_type(name: &str) -> &'static str {
@@ -1041,10 +1128,6 @@ fn mime_type(name: &str) -> &'static str {
 
 // ------------------------------------------------------------- HTTP
 
-fn fail(status: StatusCode, message: String) -> Response {
-    (status, message).into_response()
-}
-
 /// Repeated `tr=` query parameters, as [`stream_url`] appends them.
 fn trackers_from_query(query: Option<&str>) -> Vec<String> {
     query
@@ -1055,14 +1138,32 @@ fn trackers_from_query(query: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// `bytes=a-b`, `bytes=a-` or `bytes=-n` as a half-open range.
-fn parse_range(header: Option<&HeaderValue>, len: u64) -> Option<Result<(u64, u64), ()>> {
-    let spec = header?.to_str().ok()?.strip_prefix("bytes=")?;
+/// What a `Range` header asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Requested {
+    /// No range, or none this server reads: all of it.
+    Whole,
+    Part(std::ops::Range<u64>),
+    /// Past the end of the file.
+    OutOfRange,
+}
+
+/// Reads `bytes=a-b`, `bytes=a-` or `bytes=-n`.
+fn requested(header: Option<&HeaderValue>, len: u64) -> Requested {
+    match header.and_then(|header| parse_range(header, len)) {
+        None => Requested::Whole,
+        Some(range) if range.is_empty() => Requested::OutOfRange,
+        Some(range) => Requested::Part(range),
+    }
+}
+
+fn parse_range(header: &HeaderValue, len: u64) -> Option<std::ops::Range<u64>> {
+    let spec = header.to_str().ok()?.strip_prefix("bytes=")?;
     let spec = spec.split(',').next()?.trim();
     let (start, end) = spec.split_once('-')?;
-    let range = if start.is_empty() {
+    Some(if start.is_empty() {
         let suffix: u64 = end.parse().ok()?;
-        (len.saturating_sub(suffix), len)
+        len.saturating_sub(suffix)..len
     } else {
         let start: u64 = start.parse().ok()?;
         let end = if end.is_empty() {
@@ -1070,9 +1171,8 @@ fn parse_range(header: Option<&HeaderValue>, len: u64) -> Option<Result<(u64, u6
         } else {
             end.parse::<u64>().ok()?.saturating_add(1).min(len)
         };
-        (start, end)
-    };
-    Some(if range.0 < range.1 { Ok(range) } else { Err(()) })
+        start..end
+    })
 }
 
 /// Counts an open response against its torrent so it is not stopped or
@@ -1127,9 +1227,9 @@ impl AsyncRead for Tracked {
 impl Drop for Tracked {
     fn drop(&mut self) {
         self.active.fetch_sub(1, Ordering::SeqCst);
-        *self.last_used.lock().unwrap() = Instant::now();
+        *self.last_used.hold() = Instant::now();
         if let Some(readahead) = &self.readahead {
-            readahead.readers.lock().unwrap().remove(&self.id);
+            readahead.readers.hold().remove(&self.id);
         }
     }
 }
@@ -1163,11 +1263,11 @@ struct Readahead {
 
 impl Readahead {
     fn note_reader(&self, id: u64, position: u64, sent: u64, opened: Instant) {
-        self.readers.lock().unwrap().insert(id, (position, sent, opened));
+        self.readers.hold().insert(id, (position, sent, opened));
     }
 
     fn note_starving(&self) {
-        *self.starved_at.lock().unwrap() = Some(Instant::now());
+        *self.starved_at.hold() = Some(Instant::now());
     }
 
     /// The position of the response that is playing: of those past the
@@ -1175,8 +1275,7 @@ impl Readahead {
     /// can stay open, but it reads little).
     fn playhead(&self) -> Option<u64> {
         self.readers
-            .lock()
-            .unwrap()
+            .hold()
             .values()
             .filter(|(_, sent, opened)| *sent >= PLAYING_BYTES && opened.elapsed() >= PLAYING_AFTER)
             .max_by_key(|(_, sent, _)| *sent)
@@ -1185,8 +1284,7 @@ impl Readahead {
 
     fn starving(&self) -> bool {
         self.starved_at
-            .lock()
-            .unwrap()
+            .hold()
             .is_some_and(|at| at.elapsed() < STARVED_COOLDOWN)
     }
 }
@@ -1220,8 +1318,8 @@ async fn run_readahead(readahead: Arc<Readahead>, handle: Handle, file: usize, l
     park(&mut stream);
     while !readahead.stop.load(Ordering::SeqCst) {
         // Read every round, so a changed setting applies at once.
-        let setting = config().lock().unwrap().read_ahead;
-        let ahead = lookahead(len, setting, *readahead.duration.lock().unwrap());
+        let setting = config().hold().read_ahead;
+        let ahead = lookahead(len, setting, *readahead.duration.hold());
         // While playback waits for a piece, even background requests take
         // peers' upload slots away from it: park the window.
         match readahead.playhead().filter(|_| !readahead.starving()) {
@@ -1247,33 +1345,18 @@ async fn serve_file(
     Path((hash, file)): Path<(String, usize)>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
-) -> Response {
-    let (hash, id) = match parse_hash(&hash) {
-        Ok(parsed) => parsed,
-        Err(error) => return fail(StatusCode::BAD_REQUEST, error),
-    };
+) -> Result<Response, TorrentError> {
+    let hash: InfoHash = hash.parse()?;
     // The torrent may have been stopped while idle (e.g. a long pause):
     // reopen it with the trackers carried in the URL.
     let trackers = trackers_from_query(query.as_deref());
-    let handle = match engine.torrent(&hash, id, trackers, Some(file), None, false).await {
-        Ok(handle) => handle,
-        Err(error) => return fail(StatusCode::BAD_GATEWAY, error),
-    };
+    let handle = engine.torrent(hash, trackers, Some(file), None, false).await?;
     let files = file_list(&handle);
-    let Some((name, _, _)) = files.get(file) else {
-        return fail(StatusCode::NOT_FOUND, "the torrent has no such file".into());
-    };
-    if let Err(error) = engine.prepare(&handle, file, false).await {
-        return fail(StatusCode::INTERNAL_SERVER_ERROR, error);
-    }
-    let readahead = engine.watch(&hash, &handle, file);
-    let Some((active, last_used)) = engine.counters(&hash) else {
-        return fail(StatusCode::NOT_FOUND, "the torrent is no longer open".into());
-    };
-    let mut reader = match handle.clone().stream(file).await {
-        Ok(reader) => reader,
-        Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
-    };
+    let (_, info) = pick_file(&files, Some(file))?;
+    engine.prepare(&handle, file, false).await?;
+    let readahead = engine.watch(hash, &handle, file);
+    let (active, last_used) = engine.counters(hash).ok_or(TorrentError::Closed)?;
+    let mut reader = handle.clone().stream(file).await.map_err(|e| TorrentError::Read(Cause::new(e)))?;
     // A player is waiting on this response: its pieces come before any
     // read-ahead.
     let background = headers.get("x-spoutpeak-preview").is_some_and(|value| value == "1")
@@ -1283,30 +1366,24 @@ async fn serve_file(
 
     let mut out = HeaderMap::new();
     out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    out.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime_type(name)));
+    out.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime_type(&info.name)));
     let mut start = 0;
     let (status, body): (StatusCode, Box<dyn AsyncRead + Send + Unpin>) =
-        match parse_range(headers.get(header::RANGE), len) {
-            Some(Err(())) => {
-                out.insert(
-                    header::CONTENT_RANGE,
-                    HeaderValue::from_str(&format!("bytes */{len}")).unwrap(),
-                );
-                return (StatusCode::RANGE_NOT_SATISFIABLE, out).into_response();
+        match requested(headers.get(header::RANGE), len) {
+            Requested::OutOfRange => {
+                let range = [(header::CONTENT_RANGE, format!("bytes */{len}"))];
+                return Ok((StatusCode::RANGE_NOT_SATISFIABLE, range, out).into_response());
             }
-            Some(Ok((from, end))) => {
-                start = from;
-                if let Err(e) = reader.seek(SeekFrom::Start(start)).await {
-                    return fail(StatusCode::INTERNAL_SERVER_ERROR, format!("seek failed: {e}"));
-                }
-                out.insert(header::CONTENT_LENGTH, HeaderValue::from(end - start));
-                out.insert(
-                    header::CONTENT_RANGE,
-                    HeaderValue::from_str(&format!("bytes {start}-{}/{len}", end - 1)).unwrap(),
-                );
-                (StatusCode::PARTIAL_CONTENT, Box::new(reader.take(end - start)))
+            Requested::Part(part) => {
+                start = part.start;
+                let sent = part.end - part.start;
+                reader.seek(SeekFrom::Start(start)).await.map_err(|e| TorrentError::Read(Cause::new(e)))?;
+                out.insert(header::CONTENT_LENGTH, HeaderValue::from(sent));
+                let range = format!("bytes {start}-{}/{len}", part.end - 1);
+                out.insert(header::CONTENT_RANGE, HeaderValue::try_from(range).map_err(|e| TorrentError::Read(Cause::new(e)))?);
+                (StatusCode::PARTIAL_CONTENT, Box::new(reader.take(sent)))
             }
-            None => {
+            Requested::Whole => {
                 out.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
                 (StatusCode::OK, Box::new(reader))
             }
@@ -1325,17 +1402,17 @@ async fn serve_file(
         waiting: None,
     };
     let chunks = tokio_util::io::ReaderStream::with_capacity(tracked, 64 * 1024);
-    (status, out, Body::from_stream(chunks)).into_response()
+    Ok((status, out, Body::from_stream(chunks)).into_response())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn cached(hash: &str, size: u64, days_ago: u32) -> CachedTorrent {
+    fn cached(name: &str, size: u64, days_ago: u32) -> CachedTorrent {
         CachedTorrent {
-            hash: hash.to_owned(),
-            path: PathBuf::from(hash),
+            name: name.to_owned(),
+            path: PathBuf::from(name),
             size,
             last_used: SystemTime::now() - DAY * days_ago,
         }
@@ -1351,7 +1428,7 @@ mod tests {
         let set = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<HashSet<_>>();
         cache_victims(torrents, limit, max_age, &set(busy), &set(open))
             .into_iter()
-            .map(|t| t.hash)
+            .map(|t| t.name)
             .collect()
     }
 
@@ -1387,6 +1464,39 @@ mod tests {
         assert_eq!(lookahead(600 * MB, ReadAhead::Seconds(9999), Some(600.0)), 600 * MB);
         // Unknown duration: the Auto size.
         assert_eq!(lookahead(600 * MB, ReadAhead::Seconds(120), None), 64 * MB);
+    }
+
+    #[test]
+    fn only_real_info_hashes_name_folders() {
+        let hash: InfoHash = "ABCDEF0123456789abcdef0123456789ABCDEF01".parse().unwrap();
+        assert_eq!(hash.folder(FsPath::new("staging")), FsPath::new("staging/abcdef0123456789abcdef0123456789abcdef01"));
+        let escape = format!("..{}", "/".repeat(38));
+        for bad in ["", "..", "/home/user", "abc", escape.as_str(), "zzcdef0123456789abcdef0123456789abcdef01"] {
+            assert_eq!(bad.parse::<InfoHash>(), Err(TorrentError::InvalidHash), "{bad}");
+        }
+    }
+
+    #[test]
+    fn range_headers() {
+        let read = |spec: &str| requested(Some(&HeaderValue::from_str(spec).unwrap()), 100);
+        assert_eq!(read("bytes=10-19"), Requested::Part(10..20));
+        assert_eq!(read("bytes=90-"), Requested::Part(90..100));
+        assert_eq!(read("bytes=-5"), Requested::Part(95..100));
+        assert_eq!(read("bytes=0-18446744073709551615"), Requested::Part(0..100));
+        assert_eq!(read("bytes=100-"), Requested::OutOfRange);
+        assert_eq!(read("bytes=20-10"), Requested::OutOfRange);
+        assert_eq!(read("lines=1-2"), Requested::Whole);
+        assert_eq!(requested(None, 100), Requested::Whole);
+    }
+
+    #[test]
+    fn picks_the_largest_video() {
+        let file = |name: &str, len, padding| TorrentFile { name: name.into(), len, padding };
+        let files = [file("a.txt", 900, false), file("s/a.MKV", 5, false), file("b.mp4", 9, false), file("p.mp4", 99, true)];
+        assert_eq!(pick_file(&files, None).unwrap().0, 2);
+        assert_eq!(pick_file(&files, Some(0)).unwrap().1.len, 900);
+        assert_eq!(pick_file(&files, Some(4)).unwrap_err(), TorrentError::NoSuchFile);
+        assert_eq!(pick_file(&files[..1], None).unwrap_err(), TorrentError::NoVideo);
     }
 
     #[test]

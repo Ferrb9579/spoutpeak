@@ -98,7 +98,7 @@ pub(super) fn install(base: &Path) -> io::Result<()> {
                     let len = unsafe { GetModuleFileNameW(Some(module), &mut name) } as usize;
                     details.push_str(&format!(
                         "Module: {}\n",
-                        String::from_utf16_lossy(&name[..len])
+                        String::from_utf16_lossy(name.get(..len).unwrap_or(&name))
                     ));
                 }
             }

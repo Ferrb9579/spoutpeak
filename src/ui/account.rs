@@ -108,7 +108,7 @@ fn signed_out(app: &App) -> Widget {
         children.push(
             SizedBox::new()
                 .width(FIELD_WIDTH)
-                .child(text(error.clone(), 12.5, FontWeight::W500, DANGER))
+                .child(text(error.to_string(), 12.5, FontWeight::W500, DANGER))
                 .into(),
         );
     }

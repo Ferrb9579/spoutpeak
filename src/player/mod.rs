@@ -6,14 +6,15 @@ pub mod alignment;
 pub mod subtitles;
 pub mod source;
 pub mod preview;
+pub mod probe;
 
-use crate::state::{App, Load, Route, Shared, StreamGroup, spawn, ui};
+use crate::state::{App, Load, Route, Shared, StreamGroup, WatchProgress, spawn, ui};
 use crate::store::{PlayerKind, Settings, SubtitleStyle};
-use crate::addons::{self, http};
-use crate::streaming::{self, TorrentStats};
+use crate::addons::{self, AddonError, get_bytes};
+use crate::streaming::{self, TorrentError, TorrentStats};
 use crate::addons::types::*;
 use crate::util::same_language;
-use engine::{Engine, Event, MediaInfo, OpenRequest, Track};
+use engine::{Engine, Event, MediaInfo, OpenRequest, PlaybackError, Track};
 use incular::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::process::{Command, Stdio};
@@ -27,7 +28,33 @@ pub enum Status {
     Opening,
     Playing,
     Ended,
-    Error(String),
+    Error(PlayerError),
+}
+
+/// Why the player shows a failure instead of a picture.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum PlayerError {
+    #[error(transparent)]
+    Torrent(#[from] TorrentError),
+    #[error(transparent)]
+    Playback(#[from] PlaybackError),
+    #[error("No playable streams were found for this episode. Go back to choose another source or episode.")]
+    NoStreams,
+}
+
+/// Why a link or another player could not be opened.
+#[derive(Debug, thiserror::Error)]
+enum LaunchError {
+    #[error("could not open {target}: {source}")]
+    Open { target: String, source: std::io::Error },
+    #[error("{0} was not found")]
+    NotFound(&'static str),
+    #[error("Set the external player path in Settings first")]
+    NoCustomPath,
+    #[error("not an external player")]
+    Builtin,
+    #[error("could not start the player: {0}")]
+    Start(#[source] std::io::Error),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,8 +348,8 @@ fn titles(stream: &Stream, meta: Option<&Meta>, video: Option<&Video>) -> (Strin
     (title, subtitle)
 }
 
-fn open_externally(target: &str) -> Result<(), String> {
-    open::that_detached(target).map_err(|e| format!("could not open {target}: {e}"))
+fn open_externally(target: &str) -> Result<(), LaunchError> {
+    open::that_detached(target).map_err(|source| LaunchError::Open { target: target.to_owned(), source })
 }
 
 fn find_program(names: &[&str], extra_dirs: &[&str]) -> Option<std::path::PathBuf> {
@@ -347,7 +374,7 @@ fn launch_external(
     title: &str,
     start: f64,
     headers: &[(String, String)],
-) -> Result<(), String> {
+) -> Result<(), LaunchError> {
     let mut command = match kind {
         PlayerKind::Vlc => {
             let program = find_program(
@@ -358,7 +385,7 @@ fn launch_external(
                     "/Applications/VLC.app/Contents/MacOS",
                 ],
             )
-            .ok_or("VLC was not found")?;
+            .ok_or(LaunchError::NotFound("VLC"))?;
             let mut command = Command::new(program);
             command.arg(url).arg(format!("--meta-title={title}"));
             if start > 1.0 {
@@ -371,7 +398,7 @@ fn launch_external(
                 &["mpv.exe", "mpv"],
                 &[r"C:\Program Files\mpv", "/Applications/mpv.app/Contents/MacOS"],
             )
-            .ok_or("mpv was not found")?;
+            .ok_or(LaunchError::NotFound("mpv"))?;
             let mut command = Command::new(program);
             command.arg(url).arg(format!("--force-media-title={title}"));
             if start > 1.0 {
@@ -389,13 +416,13 @@ fn launch_external(
         }
         PlayerKind::Custom => {
             if custom_path.trim().is_empty() {
-                return Err("Set the external player path in Settings first".into());
+                return Err(LaunchError::NoCustomPath);
             }
             let mut command = Command::new(custom_path.trim());
             command.arg(url);
             command
         }
-        PlayerKind::Builtin => return Err("not an external player".into()),
+        PlayerKind::Builtin => return Err(LaunchError::Builtin),
     };
     command
         .stdin(Stdio::null())
@@ -403,7 +430,7 @@ fn launch_external(
         .stderr(Stdio::null())
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("could not start the player: {e}"))
+        .map_err(LaunchError::Start)
 }
 
 impl App {
@@ -449,13 +476,13 @@ impl App {
         match stream.source() {
             StreamSource::External(url) => {
                 if let Err(error) = open_externally(&url) {
-                    self.notify(error);
+                    self.notify(error.to_string());
                 }
             }
             StreamSource::YouTube(id) => {
                 let url = format!("https://www.youtube.com/watch?v={id}");
                 if let Err(error) = open_externally(&url) {
-                    self.notify(error);
+                    self.notify(error.to_string());
                 }
             }
             StreamSource::Unsupported => self.notify("This stream type is not supported"),
@@ -518,9 +545,9 @@ impl App {
                         match result {
                             Ok(url) => app.begin_playback(url, stream, meta, video, true),
                             Err(error) if ticket.is_some() => app.player.state.write(|s| {
-                                s.status = Status::Error(error);
+                                s.status = Status::Error(error.into());
                             }),
-                            Err(error) => app.notify(error),
+                            Err(error) => app.notify(error.to_string()),
                         }
                     },
                 );
@@ -593,7 +620,7 @@ impl App {
                 &headers,
             ) {
                 Ok(()) => self.notify(format!("Opened in {}", settings.player.label())),
-                Err(error) => self.notify(error),
+                Err(error) => self.notify(error.to_string()),
             }
             return;
         }
@@ -684,11 +711,10 @@ impl App {
         }
         *self.player.engine.borrow_mut() = Some(engine);
         self.push(Route::Player);
-        if torrent {
-            if let Some(url) = self.player.session.borrow().torrent_url.clone() {
+        if torrent
+            && let Some(url) = self.player.session.borrow().torrent_url.clone() {
                 self.poll_opening_stats(session_id, url);
             }
-        }
         self.fetch_addon_subtitles(session_id, &stream, meta.as_ref(), video.as_ref());
     }
 
@@ -814,11 +840,10 @@ impl App {
             Event::Position { generation, .. } | Event::Ended { generation } | Event::Error { generation, .. } => Some(*generation),
             _ => None,
         };
-        if let Some(generation) = generation {
-            if !self.player.with_engine(|engine| engine.is_current_generation(generation)).unwrap_or(false) {
+        if let Some(generation) = generation
+            && !self.player.with_engine(|engine| engine.is_current_generation(generation)).unwrap_or(false) {
                 return;
             }
-        }
         match event {
             Event::Info(info) => self.player_info(info),
             Event::Frame => {
@@ -863,10 +888,10 @@ impl App {
                 });
             }
             Event::Ended { .. } => self.player_ended(),
-            Event::Error { message, .. } => {
+            Event::Error { error, .. } => {
                 self.player.with_engine(|engine| engine.set_paused(true));
                 self.player.state.write(|s| {
-                    s.status = Status::Error(message);
+                    s.status = Status::Error(error.into());
                     s.paused = true;
                     s.stalled = false;
                     s.controls_visible = true;
@@ -978,11 +1003,10 @@ impl App {
         if record {
             self.record_player_progress(seconds, false, push);
         }
-        if let Some(url) = stats_url {
-            if let Some(stats) = streaming::stats(&url) {
+        if let Some(url) = stats_url
+            && let Some(stats) = streaming::stats(&url) {
                 self.player.state.write(|s| s.torrent = Some(stats));
             }
-        }
         self.together_tick(stalled);
     }
 
@@ -1002,10 +1026,12 @@ impl App {
         self.record_progress(
             &meta,
             video.id(),
-            seconds * 1000.0,
-            duration * 1000.0,
-            watched,
-            ended,
+            WatchProgress {
+                position_ms: seconds * 1000.0,
+                duration_ms: duration * 1000.0,
+                watched_ms: watched,
+                ended,
+            },
             next.as_ref(),
             push,
         );
@@ -1095,9 +1121,7 @@ impl App {
             self.play_with(&stream, Some(pending.meta), Some(pending.video));
         } else if !loading {
             self.player.pending_binge.borrow_mut().take();
-            self.player.state.write(|s| s.status = Status::Error(
-                "No playable streams were found for this episode. Go back to choose another source or episode.".into()
-            ));
+            self.player.state.write(|s| s.status = Status::Error(PlayerError::NoStreams));
         }
     }
 
@@ -1372,23 +1396,23 @@ impl App {
             let session_id = self.player.session_id.get();
             spawn(
                 async move {
-                    let bytes = http().get(&url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
-                    Some(subtitles::parse(&String::from_utf8_lossy(&bytes)))
+                    let bytes = get_bytes(&url).await?;
+                    Ok(subtitles::parse(&String::from_utf8_lossy(&bytes)))
                 },
-                move |app, cues: Option<Vec<Cue>>| {
+                move |app, cues: Result<Vec<Cue>, AddonError>| {
                     app.addon_subtitle_loaded(session_id, revision, index, cues);
                 },
             );
         }
     }
 
-    fn addon_subtitle_loaded(&self, session_id: u64, revision: u64, index: usize, cues: Option<Vec<Cue>>) {
+    fn addon_subtitle_loaded(&self, session_id: u64, revision: u64, index: usize, cues: Result<Vec<Cue>, AddonError>) {
         if self.player.session_id.get() != session_id || self.player.subtitle_revision.get() != revision
             || !self.player.state.peek(|s| s.sub_choice == SubChoice::Addon(index)) {
             return;
         }
         match cues {
-            Some(cues) if !cues.is_empty() => {
+            Ok(cues) if !cues.is_empty() => {
                 let until = cues.iter().fold(0.0f64, |m, c| m.max(c.end));
                 *self.player.cues.borrow_mut() = cues;
                 self.player.state.write(|s| {
@@ -1397,7 +1421,10 @@ impl App {
                     s.sub_failed = false;
                 });
             }
-            _ => {
+            result => {
+                if let Err(error) = result {
+                    tracing::warn!(%error, "Could not load an addon subtitle");
+                }
                 self.player.state.write(|s| s.sub_failed = true);
                 self.notify("Could not load that subtitle. Select it again to retry.");
             }
@@ -1497,7 +1524,7 @@ impl App {
             let controller = &app.controllers.sync_list;
             let offset = (index.saturating_sub(2)) as f32 * Self::SYNC_ROW;
             follow.automatic.set(true);
-            controller.jump_to(offset.clamp(controller.min_offset(), controller.max_offset()));
+            controller.jump_to(offset.min(controller.max_offset()).max(controller.min_offset()));
             follow.automatic.set(false);
         });
         schedule_frame();
@@ -1580,15 +1607,6 @@ impl App {
         self.player_activity();
     }
 
-    pub fn reset_audio_delay(&self) {
-        self.player.clear_alignment();
-        if !self.ai.state.peek(|s| s.downloading) { self.ai.cancel(); }
-        self.player.ai_match.set(None);
-        self.player.state.write(|s| s.audio_delay = 0.0);
-        self.player.with_engine(|e| e.set_audio_delay(0.0));
-        self.player_activity();
-    }
-
     pub fn adjust_subtitle_size(&self, delta: f32) {
         let size = self.player.state.write(|s| {
             s.sub_size = (s.sub_size + delta).clamp(14.0, 64.0);
@@ -1668,11 +1686,10 @@ impl App {
                 Ok(()) => {
                     if fullscreen {
                         self.player.fullscreen_restore_maximized.set(was_maximized);
-                    } else if self.player.fullscreen_restore_maximized.replace(false) {
-                        if let Err(error) = window.set_maximized(true) {
+                    } else if self.player.fullscreen_restore_maximized.replace(false)
+                        && let Err(error) = window.set_maximized(true) {
                             self.notify(format!("Could not restore window size: {error}"));
                         }
-                    }
                     self.player.fullscreen.set(fullscreen);
                 }
                 Err(error) => self.notify(format!("Could not change fullscreen: {error}")),
@@ -1805,7 +1822,7 @@ mod episode_transition_tests {
         app.player.position.set(50.0);
         let session = app.player.session_id.get();
         for event in [Event::Ended { generation: 1 },
-            Event::Error { generation: 1, message: "Obsolete error".into() },
+            Event::Error { generation: 1, error: PlaybackError::Audio },
             Event::Position { generation: 1, seconds: 10.0, stalled: true }] {
             app.player_event(session, event);
         }
@@ -1813,9 +1830,9 @@ mod episode_transition_tests {
         assert_eq!(app.player.position.get_untracked(), 50.0);
         app.player_event(session, Event::Position { generation: 2, seconds: 51.0, stalled: false });
         assert_eq!(app.player.position.get_untracked(), 51.0);
-        app.player_event(session, Event::Error { generation: 2, message: "Current error".into() });
+        app.player_event(session, Event::Error { generation: 2, error: PlaybackError::Stopped });
         app.player.state.peek(|s| {
-            assert_eq!(s.status, Status::Error("Current error".into()));
+            assert_eq!(s.status, Status::Error(PlaybackError::Stopped.into()));
             assert!(s.paused);
         });
     }
@@ -1823,7 +1840,7 @@ mod episode_transition_tests {
     #[test]
     fn controls_cannot_fake_playback_while_media_is_opening_or_failed() {
         let app = app();
-        for status in [Status::Idle, Status::Opening, Status::Error("Unavailable".into())] {
+        for status in [Status::Idle, Status::Opening, Status::Error(PlayerError::NoStreams)] {
             app.player.state.write(|s| { s.status = status.clone(); s.paused = false; });
             app.player.position.set(0.0);
             app.toggle_pause();
@@ -1875,15 +1892,15 @@ mod episode_transition_tests {
         });
         let session = app.player.session_id.get();
         let first = app.player.subtitle_revision.get();
-        app.addon_subtitle_loaded(session, first, 0, None);
+        app.addon_subtitle_loaded(session, first, 0, Err(AddonError::Status(500)));
         assert!(app.player.state.peek(|s| s.sub_failed));
         app.select_subtitle(SubChoice::Addon(0));
         let retry = app.player.subtitle_revision.get();
         assert!(retry > first);
         assert!(!app.player.state.peek(|s| s.sub_failed));
-        app.addon_subtitle_loaded(session, first, 0, None);
+        app.addon_subtitle_loaded(session, first, 0, Err(AddonError::Status(500)));
         assert!(!app.player.state.peek(|s| s.sub_failed));
-        app.addon_subtitle_loaded(session, retry, 0, Some(vec![Cue { start: 0.0, end: 5.0, text: "Retried subtitle".into() }]));
+        app.addon_subtitle_loaded(session, retry, 0, Ok(vec![Cue { start: 0.0, end: 5.0, text: "Retried subtitle".into() }]));
         assert_eq!(app.player.cue_list()[0].text, "Retried subtitle");
         assert!(app.player.state.peek(|s| s.sub_loaded && !s.sub_failed));
     }
@@ -1919,7 +1936,7 @@ mod episode_transition_tests {
         assert!(next_stream(&groups, Some("release")).is_none());
         groups[1].items = Load::Ready(vec![matching.clone()]);
         assert_eq!(next_stream(&groups, Some("release")), Some(matching));
-        groups[1].items = Load::Failed("Unavailable".into());
+        groups[1].items = Load::Failed(AddonError::Status(503));
         assert_eq!(next_stream(&groups, Some("release")), Some(fallback.clone()));
         assert_eq!(next_stream(&groups, None), Some(fallback));
     }

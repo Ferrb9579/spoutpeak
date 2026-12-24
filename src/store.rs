@@ -1,7 +1,7 @@
 //! On-disk profile: installed addons, settings and the library.
 
 use crate::addons::types::{Descriptor, LibraryItem, Playlist};
-use crate::util::data_dir;
+use crate::util::{background, data_dir};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -373,7 +373,7 @@ pub fn load_library() -> HashMap<String, LibraryItem> {
 }
 
 fn write_atomic(path: PathBuf, bytes: Vec<u8>) {
-    std::thread::spawn(move || {
+    background("save", move || {
         let temp = path.with_extension("tmp");
         if std::fs::write(&temp, bytes).is_ok() {
             let _ = std::fs::rename(&temp, &path);

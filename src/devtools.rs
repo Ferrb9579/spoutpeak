@@ -9,8 +9,17 @@
 
 use incular::prelude::{Code, Offset};
 use incular::testing::Simulation;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// Tells whoever runs the script; unlike `eprintln!`, not at the price of a
+/// panic when nobody listens.
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
 
 pub fn start(simulation: Simulation) {
     let Ok(script) = std::env::var("SPOUTPEAK_SCRIPT") else {
@@ -24,7 +33,7 @@ pub fn start(simulation: Simulation) {
         .spawn(move || run(&simulation, &script, &dir));
 }
 
-fn run(simulation: &Simulation, script: &str, dir: &PathBuf) {
+fn run(simulation: &Simulation, script: &str, dir: &Path) {
     let _ = std::fs::create_dir_all(dir);
     let _ = simulation.wait_for_frame();
     for step in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
@@ -32,7 +41,7 @@ fn run(simulation: &Simulation, script: &str, dir: &PathBuf) {
         let outcome = match command {
             "wait" => {
                 let seconds: f64 = argument.parse().unwrap_or(1.0);
-                std::thread::sleep(Duration::from_secs_f64(seconds));
+                std::thread::sleep(Duration::try_from_secs_f64(seconds).unwrap_or_default());
                 Ok(())
             }
             "shot" => simulation.capture().map(|shot| {
@@ -44,7 +53,7 @@ fn run(simulation: &Simulation, script: &str, dir: &PathBuf) {
                     shot.height(),
                     image::ColorType::Rgba8,
                 );
-                eprintln!("[script] shot {} -> {saved:?}", path.display());
+                say!("[script] shot {} -> {saved:?}", path.display());
             }),
             "click" => simulation.click(argument),
             "doubleclickat" => {
@@ -63,16 +72,16 @@ fn run(simulation: &Simulation, script: &str, dir: &PathBuf) {
                         match action.as_str() {
                             "restore" => { let _ = window.set_minimized(false); }
                             _ => {
-                                eprintln!("[script] window {:?}", window.observed_state());
-                                eprintln!("[script] player fullscreen={}", app.player.fullscreen.get_untracked());
+                                say!("[script] window {:?}", window.observed_state());
+                                say!("[script] player fullscreen={}", app.player.fullscreen.get_untracked());
                                 let preview = match app.player.preview.frame.get_untracked() {
                                     crate::player::preview::PreviewFrame::Idle => "idle",
                                     crate::player::preview::PreviewFrame::Loading => "loading",
                                     crate::player::preview::PreviewFrame::Ready(_) => "ready",
                                     crate::player::preview::PreviewFrame::Unavailable => "unavailable",
                                 };
-                                eprintln!("[script] seek preview={preview}");
-                                app.board.peek(|b| eprintln!("[script] carousel index={} paused={}",
+                                say!("[script] seek preview={preview}");
+                                app.board.peek(|b| say!("[script] carousel index={} paused={}",
                                     b.carousel.index.get_untracked(), b.carousel.paused.get_untracked()));
                             }
                         }
@@ -118,19 +127,21 @@ fn run(simulation: &Simulation, script: &str, dir: &PathBuf) {
                 simulation.press(code)
             }
             "scroll" => simulation.scroll(Offset::new(0.0, argument.parse().unwrap_or(0.0))),
+            #[expect(clippy::exit, reason = "a script ends the app from its own thread")]
             "exit" => std::process::exit(0),
             other => {
-                eprintln!("[script] unknown step {other:?}");
+                say!("[script] unknown step {other:?}");
                 Ok(())
             }
         };
         match outcome {
-            Ok(()) => eprintln!("[script] {step}"),
+            Ok(()) => say!("[script] {step}"),
             Err(error @ incular::testing::SimulationError::AppPanicked(_)) => {
-                eprintln!("[script] {step} FAILED: {error}");
+                say!("[script] {step} FAILED: {error}");
+                #[expect(clippy::exit, reason = "the UI thread is gone; tell the caller")]
                 std::process::exit(101);
             }
-            Err(error) => eprintln!("[script] {step} FAILED: {error}"),
+            Err(error) => say!("[script] {step} FAILED: {error}"),
         }
         let _ = simulation.wait_for_frame();
     }

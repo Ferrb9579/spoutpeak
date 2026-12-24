@@ -33,7 +33,7 @@ pub fn configure_corners() {
         }
         let mut title = [0u16; 64];
         let length = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
-        if String::from_utf16_lossy(&title[..length]) != "Spoutpeak" {
+        if String::from_utf16_lossy(title.get(..length).unwrap_or(&title)) != "Spoutpeak" {
             return true.into();
         }
 
@@ -58,11 +58,7 @@ pub fn configure_corners() {
                 std::mem::size_of_val(&border) as u32,
             )
         };
-        if std::env::var_os("SPOUTPEAK_DEBUG").is_some() {
-            eprintln!(
-                "[window] rounded corner preference: {result:?}; border disabled: {border_result:?}"
-            );
-        }
+        tracing::debug!(?result, ?border_result, "Set the window's corners and border");
         // SAFETY: EnumWindows is synchronous; context points to `found` below.
         unsafe {
             *(context.0 as *mut bool) = true;

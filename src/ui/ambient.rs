@@ -30,12 +30,9 @@ fn artwork(app: &App, route: Route) -> Option<String> {
     match route {
         Route::Board => app.board.read(|board| {
             let slides = &board.featured;
-            if slides.is_empty() {
-                return None;
-            }
             // Read the same signal and title pool as the featured banner.
-            let index = board.carousel.index.get() % slides.len();
-            art(&slides[index].0)
+            let index = board.carousel.index.get().checked_rem(slides.len())?;
+            slides.get(index).and_then(|(meta, _)| art(meta))
         }),
         Route::Detail => app.detail.read(|d| match &d.meta {
             Load::Ready(meta) => art(meta),

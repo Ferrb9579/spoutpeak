@@ -1,5 +1,37 @@
+use std::io;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+
+/// Locking that goes on after a panic elsewhere. What these locks guard is
+/// usable after any single write, so one broken thread must not break every
+/// other user of the lock.
+pub trait Hold<T> {
+    fn hold(&self) -> MutexGuard<'_, T>;
+}
+
+impl<T> Hold<T> for Mutex<T> {
+    fn hold(&self) -> MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Starts a named thread. `std::thread::spawn` panics when the system has
+/// no thread to give; this says so.
+pub fn thread<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> io::Result<JoinHandle<T>> {
+    std::thread::Builder::new().name(name.to_owned()).spawn(work)
+}
+
+/// [`thread`] for work nobody waits for: a failure is only logged.
+pub fn background(name: &str, work: impl FnOnce() + Send + 'static) {
+    if let Err(error) = thread(name, work) {
+        tracing::error!(thread = name, %error, "Could not start a thread");
+    }
+}
 
 /// Keeps helper processes (ffmpeg, the streaming server) from flashing a
 /// console window on Windows.

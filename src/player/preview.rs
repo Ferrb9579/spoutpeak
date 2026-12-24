@@ -82,8 +82,7 @@ impl SeekPreview {
         self.wanted.set(Some(key));
         let ticket = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let mut cache = self.cache.borrow_mut();
-        if let Some(index) = cache.iter().position(|(at, _)| *at == key) {
-            let item = cache.remove(index).unwrap();
+        if let Some(item) = cache.iter().position(|(at, _)| *at == key).and_then(|index| cache.remove(index)) {
             self.frame.set(PreviewFrame::Ready(item.1.clone()));
             cache.push_back(item);
             return;

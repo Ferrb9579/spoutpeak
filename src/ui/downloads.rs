@@ -240,7 +240,9 @@ pub fn screen(app: &App) -> Widget {
         let app = app.clone();
         smooth(
             &controller,
-            ListView::builder(items.len(), move |index| download_row(&app, &items[index]))
+            ListView::builder(items.len(), move |index| {
+                items.get(index).map(|item| download_row(&app, item)).unwrap_or_else(|| SizedBox::shrink().into())
+            })
                 .item_extent(ROW_HEIGHT)
                 .padding(PAGE_PADDING)
                 .physics(motion::APP_SCROLLED)

@@ -346,9 +346,10 @@ pub fn poster_strip(app: &App, key: &str, items: Rc<Vec<Meta>>, size: CardSize) 
         size.width + CARD_GAP,
         size.height + CARD_TEXT,
         move |index| {
+            let Some(item) = items.get(index) else { return SizedBox::shrink().into() };
             Padding::new(
                 EdgeInsets::only(0.0, 0.0, CARD_GAP, 0.0),
-                poster_card(&app_for_items, &items[index], size, None, None),
+                poster_card(&app_for_items, item, size, None, None),
             )
             .into()
         },
@@ -361,9 +362,8 @@ pub fn catalog_section(app: &App, row: &CatalogRow) -> Option<Widget> {
         return None;
     }
     let body: Widget = match &row.items {
-        Load::Ready(items) if items.is_empty() => return None,
         Load::Ready(items) => {
-            let size = card_size(items[0].poster_shape.as_deref());
+            let size = card_size(items.first()?.poster_shape.as_deref());
             poster_strip(app, &row.key, Rc::new(items.clone()), size)
         }
         Load::Failed(error) => notice(format!("Couldn't load: {error}"), FAINT),
@@ -430,11 +430,8 @@ pub fn poster_grid(
             if index + 12 >= count {
                 near_end();
             }
-            let meta = &items[index];
-            Align::new(
-                Alignment::TOP_LEFT,
-                poster_card(&app, meta, size, caption(meta), progress(meta)),
-            )
+            let card = items.get(index).map(|meta| poster_card(&app, meta, size, caption(meta), progress(meta)));
+            Align::new(Alignment::TOP_LEFT, card.unwrap_or_else(|| SizedBox::shrink().into()))
         },
     )
     .controller(controller.clone())

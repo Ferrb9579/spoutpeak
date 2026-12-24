@@ -6602,6 +6602,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "sonora",
+ "spoutpeak-protocol",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
@@ -6612,6 +6614,14 @@ dependencies = [
  "windows",
  "winresource",
  "zip",
+]
+
+[[package]]
+name = "spoutpeak-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -21,23 +21,15 @@ pub(super) fn split(details: &str) -> StreamText<'_> {
         .iter()
         .flat_map(|label| lower.match_indices(label).map(|(at, _)| at))
         .filter(|&at| {
-            details[..at]
-                .chars()
-                .next_back()
+            details
+                .get(..at)
+                .and_then(|before| before.chars().next_back())
                 .is_none_or(|ch| ch.is_whitespace() || matches!(ch, '|' | '·' | '•'))
         })
         .min();
     let at = symbol_start.into_iter().chain(label_start).min();
-    match at {
-        Some(at) => StreamText {
-            description: details[..at].trim(),
-            metadata: details[at..].trim(),
-        },
-        None => StreamText {
-            description: details.trim(),
-            metadata: "",
-        },
-    }
+    let (description, metadata) = at.and_then(|at| details.split_at_checked(at)).unwrap_or((details, ""));
+    StreamText { description: description.trim(), metadata: metadata.trim() }
 }
 
 #[cfg(test)]

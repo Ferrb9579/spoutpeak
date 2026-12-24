@@ -6,10 +6,8 @@ use incular::prelude::*;
 use std::sync::Arc;
 
 pub const BG: Color = Color::rgba(8, 8, 8, 255);
-pub const SIDEBAR: Color = Color::rgba(20, 20, 20, 255);
 pub const SURFACE: Color = Color::rgba(30, 30, 30, 255);
 pub const SURFACE_HI: Color = Color::rgba(42, 42, 42, 255);
-pub const LINE: Color = Color::rgba(51, 51, 51, 255);
 pub const TEXT: Color = Color::rgba(241, 241, 241, 255);
 pub const MUTED: Color = Color::rgba(178, 178, 178, 255);
 pub const FAINT: Color = Color::rgba(138, 138, 138, 255);
@@ -24,7 +22,6 @@ pub const ACCENT_DIM: Color = Color::rgba(255, 255, 255, 38);
 pub const ON_ACCENT: Color = Color::rgba(10, 10, 10, 255);
 pub const DANGER: Color = Color::rgba(240, 96, 104, 255);
 pub const GOOD: Color = Color::rgba(92, 204, 150, 255);
-pub const SCRIM: Color = Color::rgba(7, 7, 7, 190);
 
 // Glass: translucent fills over the ambient backdrop (`ui::ambient`).
 /// A faint lift for tiles and inactive controls.
@@ -65,10 +62,6 @@ pub fn line(value: impl Into<String>, size: f32, weight: FontWeight, color: Colo
         .soft_wrap(false)
         .overflow(TextOverflow::Ellipsis)
         .into()
-}
-
-pub fn body(value: impl Into<String>) -> Widget {
-    text(value, 14.0, FontWeight::W400, TEXT).into()
 }
 
 pub fn muted(value: impl Into<String>) -> Widget {
@@ -365,10 +358,6 @@ pub fn backdrop_field_style() -> TextFieldStyle {
     }
 }
 
-pub fn divider() -> Widget {
-    Container::new().height(1.0).color(LINE).into()
-}
-
 /// A cached library glyph. Each source path retains its own fill rule and stroke.
 pub type Glyph = Arc<IconGlyph>;
 
@@ -422,7 +411,7 @@ pub fn icon(glyph: Glyph, size: f32, color: Color) -> Widget {
             list.save_transform(AffineTransform::scale(size.width / 24.0));
             for layer in &self.glyph.layers {
                 let paint = match &layer.stroke {
-                    Some(stroke) => Paint::new().color(self.color).stroke().stroke_settings(stroke.clone()),
+                    Some(stroke) => Paint::new().color(self.color).stroke().stroke_settings(*stroke),
                     None => Paint::new().color(self.color).fill(),
                 };
                 list.draw_path(layer.path.clone(), &paint, layer.fill_rule);

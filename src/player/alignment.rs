@@ -2,7 +2,7 @@
 //! audio anchors supply local corrections, including changes at episode cuts.
 use super::{subtitles::Cue, PlayerUi, Status, SubChoice};
 use crate::{
-    ai::{self, Artifact, AudioSample},
+    ai::{self, AiError, Artifact, AudioSample},
     state::{spawn, App},
 };
 use serde::{Deserialize, Serialize};
@@ -23,8 +23,31 @@ const STEP: u64 = 45;
 const WINDOW: f64 = 60.0;
 const VERSION: &str = "whisper-base-b5454-dtw-v1";
 
+/// Why a stretch of audio could not be timed. Automatic sync retries it.
+#[derive(Debug, thiserror::Error)]
+pub enum AlignmentError {
+    #[error("Cancelled")]
+    Cancelled,
+    #[error("Audio alignment timed out; this section will be retried.")]
+    TimedOut,
+    #[error("Download the speech timing model in Settings → Local AI.")]
+    NotInstalled,
+    #[error("FFmpeg is needed for automatic subtitle sync")]
+    MissingFfmpeg,
+    #[error("Audio is not buffered here yet; automatic sync will retry.")]
+    NotBuffered,
+    #[error("The speech timing model could not analyze this audio.")]
+    ModelFailed,
+    #[error("Timing model returned non-monotonic word timestamps")]
+    OutOfOrder,
+    #[error("The timing model's answer could not be read: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
 pub fn model_dir() -> PathBuf {
-    ai::model_dir().parent().unwrap().join("subtitle-timing")
+    ai::models_dir().join("subtitle-timing")
 }
 pub fn installed() -> bool {
     let dir = model_dir();
@@ -33,18 +56,16 @@ pub fn installed() -> bool {
         && dir.join("runtime/whisper-cli.exe").is_file()
 }
 
-pub async fn install(id: u64, cancel: CancellationToken) -> Result<(), String> {
+pub async fn install(id: u64, cancel: CancellationToken) -> Result<(), AiError> {
     let dir = model_dir();
     tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     let _ = tokio::fs::remove_file(dir.join("installation.txt")).await;
     let client = reqwest::Client::builder()
         .user_agent("Spoutpeak/0.1")
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())?;
+        .build()?;
     let assets = [
         Artifact { name: "ggml-base.bin", size: MODEL_SIZE, hash: MODEL_HASH,
             url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin".into() },
@@ -56,7 +77,7 @@ pub async fn install(id: u64, cancel: CancellationToken) -> Result<(), String> {
     for asset in assets {
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => return Err("Cancelled".into()),
+            _ = cancel.cancelled() => return Err(AiError::Cancelled),
             r = ai::download(&client, &dir, &asset, &cancel, |bytes, stage| ai::progress(id, done + bytes, stage)) => r?,
         }
         done += asset.size;
@@ -66,14 +87,12 @@ pub async fn install(id: u64, cancel: CancellationToken) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         ai::unpack_runtime(&extract_dir, "whisper-cli.exe", &extract_cancel)
     })
-    .await
-    .map_err(|e| e.to_string())??;
+    .await??;
     if cancel.is_cancelled() {
-        return Err("Cancelled".into());
+        return Err(AiError::Cancelled);
     }
     tokio::fs::write(dir.join("installation.txt"), VERSION)
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     Ok(())
 }
 
@@ -194,13 +213,44 @@ fn normalized(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// whisper.cpp's full JSON output (`-ojf`), as far as it is used.
+#[derive(Debug, Deserialize)]
+struct Transcript {
+    transcription: Vec<Segment>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Segment {
+    #[serde(default)]
+    tokens: Vec<Token>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Token {
+    text: String,
+    /// Where DTW puts the token, in 10 ms steps; -1 where it could not.
+    t_dtw: Option<f64>,
+    offsets: Offsets,
+    #[serde(rename = "p")]
+    probability: f64,
+}
+
+/// Milliseconds.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Offsets {
+    from: f64,
+    to: Option<f64>,
+}
+
 /// Convert decoder subword tokens into actual timed words. DTW requires flash
 /// attention OFF; missing DTW timestamps are rejected, never treated as zero.
 fn timed_words(
-    json: &serde_json::Value,
+    transcript: &Transcript,
     offset: f64,
     duration: f64,
-) -> Result<Vec<TimedWord>, String> {
+) -> Result<Vec<TimedWord>, AlignmentError> {
     let mut result: Vec<TimedWord> = Vec::new();
     let mut raw = String::new();
     let mut current: Option<TimedWord> = None;
@@ -215,15 +265,9 @@ fn timed_words(
         }
         raw.clear();
     };
-    let segments = json["transcription"]
-        .as_array()
-        .ok_or("Timing model returned no transcription")?;
-    for segment in segments {
-        let Some(tokens) = segment["tokens"].as_array() else {
-            continue;
-        };
-        for token in tokens {
-            let text = token["text"].as_str().unwrap_or("");
+    for segment in &transcript.transcription {
+        for token in &segment.tokens {
+            let text = token.text.as_str();
             if text.starts_with('[') || text.starts_with("<|") {
                 continue;
             }
@@ -233,16 +277,16 @@ fn timed_words(
             if !text.chars().any(char::is_alphanumeric) {
                 continue;
             }
-            let center = token["t_dtw"].as_f64().unwrap_or(-1.0) / 100.0;
+            let center = token.t_dtw.unwrap_or(-1.0) / 100.0;
             if !center.is_finite() || center < 0.0 || center > duration {
                 continue;
             }
-            let from = token["offsets"]["from"].as_f64().unwrap_or(0.0) / 1000.0;
-            let to = token["offsets"]["to"].as_f64().unwrap_or(from) / 1000.0;
+            let from = token.offsets.from / 1000.0;
+            let to = token.offsets.to.map_or(from, |to| to / 1000.0);
             let half = ((to - from).max(0.02) / 2.0).min(0.25);
             let start = (center - half).max(0.0) + offset;
             let end = (center + half).min(duration) + offset;
-            let p = token["p"].as_f64().unwrap_or(0.0);
+            let p = token.probability;
             if let Some(word) = current.as_mut() {
                 word.end = word.end.max(end);
                 word.probability = word.probability.min(p);
@@ -259,24 +303,25 @@ fn timed_words(
         flush(&mut raw, &mut current, &mut result);
     }
     result.retain(|w| w.start.is_finite() && w.end.is_finite() && w.end > w.start);
-    if !result.is_empty() && result.windows(2).any(|w| w[1].start + 0.5 < w[0].start) {
-        return Err("Timing model returned non-monotonic word timestamps".into());
+    if !result.is_sorted_by(|a, b| b.start + 0.5 >= a.start) {
+        return Err(AlignmentError::OutOfOrder);
     }
     Ok(result)
 }
 
 fn edit_distance(a: &[String], b: &[TimedWord]) -> usize {
-    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    // One row of the usual table: the distance from the words of `a` so far
+    // to nothing, and (in `row`) to each longer start of `b`.
+    let mut row: Vec<usize> = (1..=b.len()).collect();
     for (i, word) in a.iter().enumerate() {
-        let mut row = vec![i + 1; b.len() + 1];
-        for (j, heard) in b.iter().enumerate() {
-            row[j + 1] = (previous[j + 1] + 1)
-                .min(row[j] + 1)
-                .min(previous[j] + usize::from(*word != heard.text));
+        let (mut diagonal, mut left) = (i, i + 1);
+        for (heard, cell) in b.iter().zip(&mut row) {
+            let above = *cell;
+            *cell = (above + 1).min(left + 1).min(diagonal + usize::from(*word != heard.text));
+            (diagonal, left) = (above, *cell);
         }
-        previous = row;
     }
-    previous[b.len()]
+    row.last().copied().unwrap_or(a.len())
 }
 
 #[cfg(test)]
@@ -287,9 +332,9 @@ fn match_lines(cues: &[Cue], words: &[TimedWord], from: f64, until: f64) -> Vec<
 fn find_candidates(cues: &[Cue], words: &[TimedWord], from: f64, until: f64) -> Vec<AlignedLine> {
     let texts: Vec<_> = cues.iter().map(|c| normalized(&c.text)).collect();
     let mut candidates = Vec::new();
-    for (index, cue) in cues.iter().enumerate() {
-        let text = &texts[index];
-        if text.len() < 4 || text.len() > 36 {
+    for (index, (cue, text)) in cues.iter().zip(&texts).enumerate() {
+        let (Some(first_word), Some(last_word)) = (text.first(), text.last()) else { continue };
+        if !(4..=36).contains(&text.len()) {
             continue;
         }
         // Repeated dialogue elsewhere in the episode cannot provide an anchor.
@@ -301,22 +346,21 @@ fn find_candidates(cues: &[Cue], words: &[TimedWord], from: f64, until: f64) -> 
             continue;
         }
         let mut hits = Vec::new();
-        for i in 0..words.len() {
-            if words[i].text != text[0] || words[i].start < from + 1.0 {
+        for (i, word) in words.iter().enumerate() {
+            if word.text != *first_word || word.start < from + 1.0 {
                 continue;
             }
             for count in text.len().saturating_sub(2).max(4)..=text.len() + 2 {
                 let Some(heard) = words.get(i..i + count) else {
                     continue;
                 };
-                if heard.last().unwrap().text != *text.last().unwrap()
-                    || heard.last().unwrap().end > until - 1.0
-                {
+                let Some(last) = heard.last() else { continue };
+                if last.text != *last_word || last.end > until - 1.0 {
                     continue;
                 }
                 let score = 1.0 - edit_distance(text, heard) as f64 / text.len().max(count) as f64;
                 let probability = heard.iter().map(|w| w.probability).sum::<f64>() / count as f64;
-                let duration = heard.last().unwrap().end - heard[0].start;
+                let duration = last.end - word.start;
                 if score >= 0.84
                     && probability >= 0.55
                     && duration >= 0.6
@@ -326,22 +370,21 @@ fn find_candidates(cues: &[Cue], words: &[TimedWord], from: f64, until: f64) -> 
                         original_start: cue.start,
                         original_end: cue.end,
                         text: cue.text.clone(),
-                        start: heard[0].start,
-                        end: heard.last().unwrap().end,
+                        start: word.start,
+                        end: last.end,
                         confidence: score * probability,
                     });
                 }
             }
         }
         hits.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
-        if let Some(best) = hits.first() {
-            if !hits
+        if let Some(best) = hits.first()
+            && !hits
                 .iter()
                 .skip(1)
                 .any(|h| (h.start - best.start).abs() > 0.5 && best.confidence - h.confidence < 0.1)
-            {
-                candidates.push(best.clone());
-            }
+        {
+            candidates.push(best.clone());
         }
     }
     candidates
@@ -377,7 +420,7 @@ fn confirmed(mut candidates: Vec<AlignedLine>) -> Vec<AlignedLine> {
 
 struct WorkDir(PathBuf);
 impl WorkDir {
-    fn new() -> Result<Self, String> {
+    fn new() -> std::io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -390,7 +433,7 @@ impl WorkDir {
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
-        std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&path)?;
         Ok(Self(path))
     }
 }
@@ -404,18 +447,18 @@ pub async fn recognize(
     sample: AudioSample,
     duration: f64,
     cancel: CancellationToken,
-) -> Result<Vec<TimedWord>, String> {
+) -> Result<Vec<TimedWord>, AlignmentError> {
     tokio::select! {
         biased;
-        _ = cancel.cancelled() => Err("Cancelled".into()),
+        _ = cancel.cancelled() => Err(AlignmentError::Cancelled),
         r = tokio::time::timeout(Duration::from_secs(150), recognize_inner(&sample, duration)) =>
-            r.map_err(|_| "Audio alignment timed out; this section will be retried.".to_owned())?,
+            r.map_err(|_| AlignmentError::TimedOut)?,
     }
 }
 
-async fn recognize_inner(sample: &AudioSample, duration: f64) -> Result<Vec<TimedWord>, String> {
+async fn recognize_inner(sample: &AudioSample, duration: f64) -> Result<Vec<TimedWord>, AlignmentError> {
     if !installed() {
-        return Err("Download the speech timing model in Settings → Local AI.".into());
+        return Err(AlignmentError::NotInstalled);
     }
     let mut key = Sha256::new();
     let source_url = if std::fs::metadata(&sample.url).is_ok() {
@@ -436,16 +479,16 @@ async fn recognize_inner(sample: &AudioSample, duration: f64) -> Result<Vec<Time
     }
     let cache_dir = crate::util::cache_dir().join("subtitle-alignment");
     let cached = cache_dir.join(format!("{:x}.json", key.finalize()));
-    if let Ok(data) = tokio::fs::read(&cached).await {
-        if let Ok(words) = serde_json::from_slice::<Vec<TimedWord>>(&data) {
-            return Ok(words);
-        }
+    if let Ok(data) = tokio::fs::read(&cached).await
+        && let Ok(words) = serde_json::from_slice::<Vec<TimedWord>>(&data)
+    {
+        return Ok(words);
     }
     let work = WorkDir::new()?;
     let wav = work.0.join("audio.wav");
     let output_path = work.0.join("transcript");
     let (ffmpeg, _) =
-        super::engine::tools().ok_or("FFmpeg is needed for automatic subtitle sync")?;
+        super::engine::tools().ok_or(AlignmentError::MissingFfmpeg)?;
     let mut decode = ai::command(ffmpeg);
     decode.args([
         "-hide_banner",
@@ -484,9 +527,9 @@ async fn recognize_inner(sample: &AudioSample, duration: f64) -> Result<Vec<Time
             "-y",
         ])
         .arg(&wav);
-    let decoded = decode.output().await.map_err(|e| e.to_string())?;
+    let decoded = decode.output().await?;
     if !decoded.status.success() {
-        return Err("Audio is not buffered here yet; automatic sync will retry.".into());
+        return Err(AlignmentError::NotBuffered);
     }
     let dir = model_dir();
     let mut infer = ai::command(dir.join("runtime/whisper-cli.exe"));
@@ -500,25 +543,22 @@ async fn recognize_inner(sample: &AudioSample, duration: f64) -> Result<Vec<Time
         ])
         .arg("-of")
         .arg(&output_path);
-    let output = infer.output().await.map_err(|e| e.to_string())?;
+    let output = infer.output().await?;
     if !output.status.success() {
-        return Err("The speech timing model could not analyze this audio.".into());
+        return Err(AlignmentError::ModelFailed);
     }
     let data = tokio::fs::read(output_path.with_extension("json"))
-        .await
-        .map_err(|e| e.to_string())?;
-    let json = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
-    let words = timed_words(&json, sample.position, duration)?;
+        .await?;
+    let transcript: Transcript = serde_json::from_slice(&data)?;
+    let words = timed_words(&transcript, sample.position, duration)?;
     tokio::fs::create_dir_all(&cache_dir)
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     let pending = work.0.join("cache.json");
     tokio::fs::write(
         &pending,
-        serde_json::to_vec(&words).map_err(|e| e.to_string())?,
+        serde_json::to_vec(&words)?,
     )
-    .await
-    .map_err(|e| e.to_string())?;
+    .await?;
     let _ = tokio::fs::rename(pending, cached).await;
     Ok(words)
 }
@@ -627,8 +667,7 @@ impl App {
                 let dir = model_dir();
                 if dir.exists() {
                     tokio::fs::remove_dir_all(dir)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                        .await?;
                 }
                 Ok(())
             },
@@ -716,7 +755,7 @@ impl App {
                     word.start += audio_delay;
                     word.end += audio_delay;
                 }
-                Ok::<_, String>(find_candidates(
+                Ok::<_, AlignmentError>(find_candidates(
                     &cues,
                     &heard,
                     audio_start + audio_delay,
@@ -736,7 +775,7 @@ impl App {
                                 (Duration::from_secs(86400), if empty { "No confident dialogue matches here; original timing retained.".to_owned() }
                                     else { format!("Automatic sync · {} lines aligned", s.map.lines.len()) })
                             }
-                            Err(error) => (Duration::from_secs(30), error),
+                            Err(error) => (Duration::from_secs(30), error.to_string()),
                         };
                         s.attempts.insert(window, Attempt { cues: cue_count, retry: Instant::now() + retry });
                         s.message = message;
@@ -846,7 +885,7 @@ mod tests {
             {"text":" world", "p":0.99, "t_dtw":250, "offsets":{"from":1900,"to":2300}},
             {"text":"[_TT_200]", "p":0.9, "t_dtw":-1}
         ]}]});
-        let a = timed_words(&json, 100.0, 10.0).unwrap();
+        let a = timed_words(&serde_json::from_value(json.clone()).unwrap(), 100.0, 10.0).unwrap();
         assert_eq!(a.len(), 2);
         assert!((a[0].start - 101.8).abs() < 1e-6);
         let mut missing = json.clone();
@@ -856,7 +895,7 @@ mod tests {
         {
             token["t_dtw"] = (-1).into();
         }
-        assert!(timed_words(&missing, 100.0, 10.0).unwrap().is_empty());
+        assert!(timed_words(&serde_json::from_value(missing).unwrap(), 100.0, 10.0).unwrap().is_empty());
     }
 
     #[test]

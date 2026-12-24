@@ -82,7 +82,7 @@ fn continue_watching(app: &App) -> Option<Widget> {
         size.width + CARD_GAP,
         size.height + CARD_TEXT,
         move |index| {
-            let item = &items[index];
+            let Some(item) = items.get(index) else { return SizedBox::shrink().into() };
             let caption = if item.state.duration > 0.0 {
                 format!("{}% watched", (item.progress() * 100.0).round())
             } else {
@@ -196,7 +196,7 @@ fn hero_caption(copy: Widget, description: Option<&str>, hovered: Signal<bool>,
                     CustomMultiChildLayout::new(
                         HeroCaptionLayout { progress, inset, baseline, copy_width },
                         vec![
-                            LayoutId::new("copy", copy.expect("the caption is supplied as the animation child")),
+                            LayoutId::new("copy", copy.unwrap_or_else(|| SizedBox::shrink().into())),
                             LayoutId::new("description", ClipRect::new(IgnorePointer::new(
                                 Opacity::new(opacity, description.clone()),
                             ))),
@@ -328,17 +328,15 @@ fn featured_carousel(app: &App, slides: Vec<(Meta, String)>) -> Widget {
         let last_ready = last_ready.clone();
         Builder::new(move |_| {
             let count = slides.len();
-            let index = carousel.index.get() % count;
+            let index = carousel.index.get().checked_rem(count).unwrap_or(0);
             let paused = carousel.paused.get();
-            let (meta, source) = &slides[index];
+            let Some((meta, source)) = slides.get(index) else { return SizedBox::shrink().into() };
             // Warm the original composition and its blurred extension.
-            if count > 1 {
-                let next = &slides[(index + 1) % count].0;
-                if let Some(url) = next.background.as_deref().or(next.poster.as_deref()) {
+            if count > 1 && let Some((next, _)) = slides.get(index + 1).or(slides.first())
+                && let Some(url) = next.background.as_deref().or(next.poster.as_deref()) {
                     let _ = crate::images::picture(url, 1920);
                     let _ = crate::images::blurred(url);
                 }
-            }
             let slide_key = format!("featured:{}:{}", meta.kind, meta.id());
             let slide = hero(&app, meta, source, hovered.clone()).with_key(slide_key.as_str());
             // A fade must start with the artwork, not finish while it loads.

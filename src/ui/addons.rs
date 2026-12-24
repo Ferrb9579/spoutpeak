@@ -167,7 +167,7 @@ pub fn screen(app: &App) -> Widget {
             smooth(
                 &controller,
                 ListView::builder(items.len(), move |index| {
-                    addon_card(&app, &items[index], true, true)
+                    items.get(index).map(|addon| addon_card(&app, addon, true, true)).unwrap_or_else(|| SizedBox::shrink().into())
                 })
                 .item_extent(CARD_HEIGHT)
                 .padding(PAGE_PADDING)
@@ -198,7 +198,7 @@ pub fn screen(app: &App) -> Widget {
                 smooth(
                     &controller,
                     ListView::builder(filtered.len(), move |index| {
-                        let addon = &filtered[index];
+                        let Some(addon) = filtered.get(index) else { return SizedBox::shrink().into() };
                         let is_installed = installed.iter().any(|i| {
                             i.transport_url == addon.transport_url
                                 || i.manifest.id == addon.manifest.id

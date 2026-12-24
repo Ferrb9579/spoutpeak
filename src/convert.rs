@@ -6,10 +6,10 @@
 //! OpenH264 on the CPU. Streams that are already compatible are copied
 //! as they are, so an H.264/AAC MKV just changes container in seconds.
 
+use crate::player::probe::{Probe, ProbedStream, StreamKind};
 use crate::store::DownloadFormat;
-use crate::util::hide_console;
-use serde_json::Value;
-use std::io::{BufRead, BufReader, Read};
+use crate::util::{hide_console, thread};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -30,9 +30,32 @@ const ENCODERS: &[Encoder] = &[
     Encoder { name: "libopenh264", label: "CPU" },
 ];
 
-fn ffmpeg_tools() -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
-    crate::player::engine::tools()
-        .ok_or_else(|| "ffmpeg is missing from the Spoutpeak folder".to_owned())
+/// Why a saved video could not be converted.
+#[derive(Debug, thiserror::Error)]
+pub enum ConvertError {
+    #[error("ffmpeg is missing from the Spoutpeak folder")]
+    MissingFfmpeg,
+    #[error("could not run ffprobe: {0}")]
+    Probe(#[source] io::Error),
+    #[error("could not read the video file")]
+    Unreadable(#[from] serde_json::Error),
+    #[error("the file has no video")]
+    NoVideo,
+    #[error("no H.264 encoder works on this PC")]
+    NoEncoder,
+    #[error("could not run ffmpeg: {0}")]
+    Start(#[source] io::Error),
+    #[error("ffmpeg failed: {0}")]
+    Wait(#[source] io::Error),
+    /// ffmpeg gave up; its last line of output says why.
+    #[error("Conversion failed: {reason}")]
+    Failed { reason: String },
+    #[error("cancelled")]
+    Cancelled,
+}
+
+fn ffmpeg_tools() -> Result<(std::path::PathBuf, std::path::PathBuf), ConvertError> {
+    crate::player::engine::tools().ok_or(ConvertError::MissingFfmpeg)
 }
 
 static FOUND: OnceLock<Option<Encoder>> = OnceLock::new();
@@ -62,17 +85,7 @@ pub fn encoder() -> Option<Encoder> {
     })
 }
 
-struct Probe {
-    duration: f64,
-    /// (codec, pixel format, height) of the first real video stream.
-    video: Option<(String, String, u32)>,
-    /// (stream index, codec) per audio stream.
-    audio: Vec<(u64, String)>,
-    /// Stream indices of text subtitles (MP4 can't hold picture ones).
-    text_subtitles: Vec<u64>,
-}
-
-fn probe(ffprobe: &Path, input: &Path) -> Result<Probe, String> {
+fn probe(ffprobe: &Path, input: &Path) -> Result<Probe, ConvertError> {
     let mut command = Command::new(ffprobe);
     command
         .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
@@ -80,41 +93,14 @@ fn probe(ffprobe: &Path, input: &Path) -> Result<Probe, String> {
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     hide_console(&mut command);
-    let output = command.output().map_err(|e| format!("could not run ffprobe: {e}"))?;
-    let value: Value =
-        serde_json::from_slice(&output.stdout).map_err(|_| "could not read the video file")?;
-    let mut probe = Probe {
-        duration: value
-            .pointer("/format/duration")
-            .and_then(Value::as_str)
-            .and_then(|d| d.parse().ok())
-            .unwrap_or(0.0),
-        video: None,
-        audio: Vec::new(),
-        text_subtitles: Vec::new(),
-    };
-    for stream in value.get("streams").and_then(Value::as_array).into_iter().flatten() {
-        let text = |key: &str| stream.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
-        let index = stream.get("index").and_then(Value::as_u64).unwrap_or(0);
-        match text("codec_type").as_str() {
-            "video" if probe.video.is_none() => {
-                let cover = stream.pointer("/disposition/attached_pic").and_then(Value::as_i64) == Some(1);
-                let height = stream.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
-                if !cover && height > 0 {
-                    probe.video = Some((text("codec_name"), text("pix_fmt"), height));
-                }
-            }
-            "audio" => probe.audio.push((index, text("codec_name"))),
-            "subtitle" => {
-                let codec = text("codec_name");
-                if matches!(codec.as_str(), "subrip" | "srt" | "ass" | "ssa" | "webvtt" | "mov_text" | "text") {
-                    probe.text_subtitles.push(index);
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(probe)
+    let output = command.output().map_err(ConvertError::Probe)?;
+    Ok(Probe::from_json(&output.stdout)?)
+}
+
+/// Text subtitles; MP4 can't hold picture ones.
+fn is_text_subtitle(stream: &ProbedStream) -> bool {
+    stream.kind == StreamKind::Subtitle
+        && matches!(stream.codec.as_str(), "subrip" | "srt" | "ass" | "ssa" | "webvtt" | "mov_text" | "text")
 }
 
 /// Target bitrate in kbit/s for an output height; generous enough that the
@@ -137,13 +123,14 @@ pub fn convert(
     format: DownloadFormat,
     cancel: &AtomicBool,
     progress: impl Fn(f32),
-) -> Result<Option<Encoder>, String> {
+) -> Result<Option<Encoder>, ConvertError> {
     let (ffmpeg, ffprobe) = ffmpeg_tools()?;
     let info = probe(&ffprobe, input)?;
-    let (codec, pix_fmt, height) = info.video.clone().ok_or("the file has no video")?;
-    let target_height = format.max_height().map_or(height, |max| height.min(max));
-    let scale = target_height < height;
-    let compatible = codec == "h264" && matches!(pix_fmt.as_str(), "yuv420p" | "yuvj420p");
+    let video = info.streams.iter().find(|s| s.is_film()).ok_or(ConvertError::NoVideo)?;
+    let target_height = format.max_height().map_or(video.height, |max| video.height.min(max));
+    let scale = target_height < video.height;
+    let compatible = video.codec == "h264" && matches!(video.pixel_format.as_str(), "yuv420p" | "yuvj420p");
+    let duration = info.duration();
 
     let mut command = Command::new(&ffmpeg);
     command
@@ -155,7 +142,7 @@ pub fn convert(
         command.args(["-c:v", "copy"]);
         None
     } else {
-        let encoder = encoder().ok_or("no H.264 encoder works on this PC")?;
+        let encoder = encoder().ok_or(ConvertError::NoEncoder)?;
         let rate = bitrate_kbps(target_height);
         if scale {
             command.args(["-vf", &format!("scale=-2:{target_height}")]);
@@ -167,18 +154,20 @@ pub fn convert(
             .args(["-bufsize", &format!("{}k", rate * 2)]);
         Some(encoder)
     };
-    for (n, (index, codec)) in info.audio.iter().enumerate() {
-        command.args(["-map", &format!("0:{index}")]);
-        if codec == "aac" {
+    for (n, audio) in info.streams.iter().filter(|s| s.kind == StreamKind::Audio).enumerate() {
+        command.args(["-map", &format!("0:{}", audio.index)]);
+        if audio.codec == "aac" {
             command.args([format!("-c:a:{n}"), "copy".to_owned()]);
         } else {
             command.args([format!("-c:a:{n}"), "aac".to_owned(), format!("-b:a:{n}"), "320k".to_owned()]);
         }
     }
-    for index in &info.text_subtitles {
-        command.args(["-map", &format!("0:{index}")]);
+    let mut subtitled = false;
+    for subtitles in info.streams.iter().filter(|s| is_text_subtitle(s)) {
+        command.args(["-map", &format!("0:{}", subtitles.index)]);
+        subtitled = true;
     }
-    if !info.text_subtitles.is_empty() {
+    if subtitled {
         command.args(["-c:s", "mov_text"]);
     }
     command
@@ -190,15 +179,24 @@ pub fn convert(
         .stderr(Stdio::piped());
     hide_console(&mut command);
 
-    let mut child = command.spawn().map_err(|e| format!("could not run ffmpeg: {e}"))?;
+    let mut child = command.spawn().map_err(ConvertError::Start)?;
     let mut stderr = child.stderr.take();
-    let errors = std::thread::spawn(move || {
+    let errors = thread("convert-stderr", move || {
         let mut text = String::new();
         if let Some(stderr) = stderr.as_mut() {
             let _ = stderr.read_to_string(&mut text);
         }
         text
     });
+    let errors = match errors {
+        Ok(errors) => errors,
+        Err(error) => {
+            // Nobody would drain its output: don't leave it running.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ConvertError::Start(error));
+        }
+    };
     if let Some(stdout) = child.stdout.take() {
         for line in BufReader::new(stdout).lines() {
             if cancel.load(Ordering::Acquire) {
@@ -206,23 +204,23 @@ pub fn convert(
                 break;
             }
             let Ok(line) = line else { break };
-            if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok()) {
-                if info.duration > 0.0 {
-                    progress(((us / 1_000_000.0) / info.duration).clamp(0.0, 1.0) as f32);
-                }
+            if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok())
+                && duration > 0.0
+            {
+                progress(((us / 1_000_000.0) / duration).clamp(0.0, 1.0) as f32);
             }
         }
     }
-    let status = child.wait().map_err(|e| format!("ffmpeg failed: {e}"))?;
+    let status = child.wait().map_err(ConvertError::Wait)?;
     let errors = errors.join().unwrap_or_default();
     if cancel.load(Ordering::Acquire) {
         let _ = std::fs::remove_file(output);
-        return Err("cancelled".into());
+        return Err(ConvertError::Cancelled);
     }
     if !status.success() {
         let _ = std::fs::remove_file(output);
         let last = errors.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("unknown error");
-        return Err(format!("Conversion failed: {}", last.trim()));
+        return Err(ConvertError::Failed { reason: last.trim().to_owned() });
     }
     progress(1.0);
     Ok(encoder)

@@ -502,7 +502,7 @@ fn ai_card(app: &App, settings: &Settings) -> Widget {
     }
     if let Some(error) = model.error {
         children.push(gap(8.0));
-        children.push(text(error, 12.0, FontWeight::W400, DANGER).max_lines(Some(4)).into());
+        children.push(text(error.to_string(), 12.0, FontWeight::W400, DANGER).max_lines(Some(4)).into());
     }
     card(col(children).cross_axis_alignment(CrossAxisAlignment::Stretch)).into()
 }
@@ -604,9 +604,9 @@ fn mib_per_second(bytes: u64) -> String {
 /// Splits `"1.5 GB"` / `"90s"` into a positive number and a lower-case unit.
 fn number_and_unit(text: &str) -> Option<(f64, String)> {
     let text = text.trim().to_lowercase().replace(',', ".");
-    let split = text.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(text.len());
-    let number: f64 = text[..split].parse().ok()?;
-    let unit = text[split..].trim().trim_end_matches("/s").trim().to_owned();
+    let unit = text.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let number: f64 = text.strip_suffix(unit)?.parse().ok()?;
+    let unit = unit.trim().trim_end_matches("/s").trim().to_owned();
     (number.is_finite() && number >= 0.0).then_some((number, unit))
 }
 
@@ -640,8 +640,8 @@ fn parse_read_ahead(text: &str) -> Option<ReadAhead> {
     if number <= 0.0 {
         return None;
     }
-    let seconds = |s: f64| (s >= 1.0 && s <= 24.0 * 3600.0).then_some(ReadAhead::Seconds(s.round() as u32));
-    let megabytes = |mb: f64| (mb >= 1.0 && mb <= 1_048_576.0).then_some(ReadAhead::Megabytes(mb.round() as u32));
+    let seconds = |s: f64| (1.0..=24.0 * 3600.0).contains(&s).then_some(ReadAhead::Seconds(s.round() as u32));
+    let megabytes = |mb: f64| (1.0..=1_048_576.0).contains(&mb).then_some(ReadAhead::Megabytes(mb.round() as u32));
     match unit.as_str() {
         "" | "s" | "sec" | "secs" | "second" | "seconds" => seconds(number),
         "m" | "min" | "mins" | "minute" | "minutes" => seconds(number * 60.0),
@@ -776,11 +776,10 @@ fn streaming_card(app: &App, settings: &Settings) -> Widget {
         })
         .collect();
     sizes.push(("Unlimited".to_owned(), None));
-    if !sizes.iter().any(|(_, v)| *v == torrent.cache_size) {
-        if let Some(bytes) = torrent.cache_size {
+    if !sizes.iter().any(|(_, v)| *v == torrent.cache_size)
+        && let Some(bytes) = torrent.cache_size {
             sizes.push((gib(bytes), Some(bytes)));
         }
-    }
     rows.push(setting_row(
         "Cache size",
         "Torrent data kept on disk for faster replays",
@@ -808,7 +807,7 @@ fn streaming_card(app: &App, settings: &Settings) -> Widget {
     ));
     let mut ahead: Vec<(String, ReadAhead)> = vec![("Auto".to_owned(), ReadAhead::Auto)];
     let seconds_label = |s: u32| {
-        if s % 60 == 0 { format!("{} min", s / 60) } else { format!("{s} s") }
+        if s.is_multiple_of(60) { format!("{} min", s / 60) } else { format!("{s} s") }
     };
     let megabytes_label = |mb: u32| {
         if mb >= 1024 { format!("{} GB", amount(f64::from(mb) / 1024.0)) } else { format!("{mb} MB") }
@@ -889,11 +888,10 @@ fn streaming_card(app: &App, settings: &Settings) -> Widget {
         .map(|mb| (format!("{mb} MB/s"), Some(mb * 1_048_576)))
         .collect();
     caps.push(("Unlimited".to_owned(), None));
-    if !caps.iter().any(|(_, v)| *v == torrent.speed_limit) {
-        if let Some(bps) = torrent.speed_limit {
+    if !caps.iter().any(|(_, v)| *v == torrent.speed_limit)
+        && let Some(bps) = torrent.speed_limit {
             caps.push((mib_per_second(bps), Some(bps)));
         }
-    }
     rows.push(setting_row(
         "Download speed limit",
         "Upper bound on torrent download speed",
@@ -914,7 +912,7 @@ fn open_card(app: &App) -> Widget {
             app.play_url(value);
         }
     };
-    let play_click = play.clone();
+    let play_click = play;
     card(
         col(vec![
             section("Open media"),
@@ -957,9 +955,8 @@ fn diagnostics_card(app: &App) -> Widget {
             small_button("Export diagnostics", Tone::Neutral, move || {
                 export_app.notify("Preparing diagnostic report…");
                 crate::state::spawn(async {
-                    tokio::task::spawn_blocking(crate::diagnostics::export_report).await
-                        .map_err(|e| e.to_string())?.map_err(|e| e.to_string())
-                }, |app, result| match result {
+                    tokio::task::spawn_blocking(crate::diagnostics::export_report).await?
+                }, |app, result: Result<_, crate::diagnostics::ReportError>| match result {
                     Ok(path) => {
                         if let Some(parent) = path.parent() { let _ = open::that(parent); }
                         app.notify(format!("Report saved: {}", path.display()));
