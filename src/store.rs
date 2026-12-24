@@ -176,43 +176,6 @@ impl Default for Settings {
     }
 }
 
-#[cfg(test)]
-mod subtitle_loading_tests {
-    use super::*;
-
-    #[test]
-    fn torrent_encryption_preserves_old_profiles_and_round_trips_all_modes() {
-        let old: TorrentSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(old.encryption, librqbit::EncryptionMode::Disabled);
-        for mode in [
-            librqbit::EncryptionMode::Disabled,
-            librqbit::EncryptionMode::Prefer,
-            librqbit::EncryptionMode::Require,
-        ] {
-            let settings = TorrentSettings { encryption: mode, ..Default::default() };
-            let restored: TorrentSettings =
-                serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
-            assert_eq!(restored.encryption, mode);
-        }
-    }
-
-    #[test]
-    fn subtitle_loading_setting_preserves_old_profiles_and_round_trips() {
-        let mut settings: Settings = serde_json::from_str("{}").unwrap();
-        assert!(!settings.fast_subtitles);
-        assert!(!settings.local_ai_enabled);
-        assert!(!settings.automatic_subtitle_sync);
-        settings.fast_subtitles = true;
-        settings.local_ai_enabled = true;
-        settings.automatic_subtitle_sync = true;
-        let saved = serde_json::to_vec(&settings).unwrap();
-        let restored: Settings = serde_json::from_slice(&saved).unwrap();
-        assert!(restored.fast_subtitles);
-        assert!(restored.local_ai_enabled);
-        assert!(restored.automatic_subtitle_sync);
-    }
-}
-
 /// What downloads are saved as (see `crate::convert`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DownloadFormat {
@@ -391,5 +354,42 @@ pub fn save_library(library: &HashMap<String, LibraryItem>) {
     let items: Vec<&LibraryItem> = library.values().collect();
     if let Ok(bytes) = serde_json::to_vec(&items) {
         write_atomic(library_path(), bytes);
+    }
+}
+
+#[cfg(test)]
+mod subtitle_loading_tests {
+    use super::*;
+
+    #[test]
+    fn torrent_encryption_preserves_old_profiles_and_round_trips_all_modes() {
+        let old: TorrentSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.encryption, librqbit::EncryptionMode::Disabled);
+        for mode in [
+            librqbit::EncryptionMode::Disabled,
+            librqbit::EncryptionMode::Prefer,
+            librqbit::EncryptionMode::Require,
+        ] {
+            let settings = TorrentSettings { encryption: mode, ..Default::default() };
+            let restored: TorrentSettings =
+                serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+            assert_eq!(restored.encryption, mode);
+        }
+    }
+
+    #[test]
+    fn subtitle_loading_setting_preserves_old_profiles_and_round_trips() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!settings.fast_subtitles);
+        assert!(!settings.local_ai_enabled);
+        assert!(!settings.automatic_subtitle_sync);
+        settings.fast_subtitles = true;
+        settings.local_ai_enabled = true;
+        settings.automatic_subtitle_sync = true;
+        let saved = serde_json::to_vec(&settings).unwrap();
+        let restored: Settings = serde_json::from_slice(&saved).unwrap();
+        assert!(restored.fast_subtitles);
+        assert!(restored.local_ai_enabled);
+        assert!(restored.automatic_subtitle_sync);
     }
 }

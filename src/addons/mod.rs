@@ -86,27 +86,6 @@ pub fn normalize_transport_url(input: &str) -> Option<String> {
     })
 }
 
-#[cfg(test)]
-mod transport_url_tests {
-    use super::normalize_transport_url;
-
-    #[test]
-    fn install_links_and_bare_hosts_use_https_without_losing_configuration() {
-        for input in ["addon://example.test/config?token=abc", "example.test/config?token=abc"] {
-            assert_eq!(normalize_transport_url(input).as_deref(),
-                Some("https://example.test/config/manifest.json?token=abc"));
-        }
-    }
-
-    #[test]
-    fn http_transports_and_existing_manifests_are_preserved() {
-        for input in ["http://localhost:8080/manifest.json", "https://example.test/manifest.json?key=abc"] {
-            assert_eq!(normalize_transport_url(input).as_deref(), Some(input));
-        }
-        assert_eq!(normalize_transport_url("  "), None);
-    }
-}
-
 pub fn base_url(transport_url: &str) -> String {
     let path = transport_url.split('?').next().unwrap_or(transport_url);
     path.strip_suffix("/manifest.json")
@@ -286,4 +265,25 @@ pub fn all_catalogs(addons: &[Descriptor]) -> Vec<CatalogRef> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod transport_url_tests {
+    use super::normalize_transport_url;
+
+    #[test]
+    fn install_links_and_bare_hosts_use_https_without_losing_configuration() {
+        for input in ["addon://example.test/config?token=abc", "example.test/config?token=abc"] {
+            assert_eq!(normalize_transport_url(input).as_deref(),
+                Some("https://example.test/config/manifest.json?token=abc"));
+        }
+    }
+
+    #[test]
+    fn http_transports_and_existing_manifests_are_preserved() {
+        for input in ["http://localhost:8080/manifest.json", "https://example.test/manifest.json?key=abc"] {
+            assert_eq!(normalize_transport_url(input).as_deref(), Some(input));
+        }
+        assert_eq!(normalize_transport_url("  "), None);
+    }
 }
