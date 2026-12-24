@@ -2,11 +2,14 @@
 name = "spoutpeak"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.99"
 default-run = "spoutpeak"
 description = "A native, addon-based media center built with Incular"
 
 [dependencies]
-incular = "0.1.4"
+# The current master, which is ahead of the crates.io release. Pinned, so an
+# update is a reviewed change of `rev`.
+incular = { git = "https://github.com/FabortLabs/incular", rev = "a6b85df83e98adcd6def3048f59fbf8bcb28fbd3" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "fs", "io-util", "macros", "net", "process"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "gzip", "brotli"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -70,4 +73,3 @@ debug = 1
 # See patches/README.md.
 [patch.crates-io]
 librqbit = { path = "patches/librqbit" }
-incular-accessibility = { path = "patches/incular-accessibility" }

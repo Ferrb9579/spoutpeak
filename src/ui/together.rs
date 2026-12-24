@@ -728,8 +728,13 @@ fn sign_in_first(app: &App, width: f32) -> Widget {
     let go = app.clone();
     card(
         hrow(vec![
-            panel_title(icons::log_in(), "Sign in to watch together", "Rooms show everyone by their account name"),
-            Spacer::new().into(),
+            Expanded::new(panel_title(
+                icons::log_in(),
+                "Sign in to watch together",
+                "Rooms show everyone by their account name",
+            ))
+            .into(),
+            hgap(16.0),
             button("Sign in", Tone::Primary, move || go.go(crate::state::Route::Account)),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Center),

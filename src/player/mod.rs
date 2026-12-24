@@ -2082,7 +2082,7 @@ mod subtitle_follow_tests {
     fn scroll(kind: ScrollNotificationType) -> ScrollNotification {
         ScrollNotification {
             kind, metrics: ScrollMetrics::default(), delta: 20.0,
-            overscroll: 0.0, velocity: 0.0, drag_position: None, depth: 0,
+            overscroll: 0.0, velocity: 0.0, drag_position: None, drag_details: None, context: None, depth: 0,
         }
     }
 

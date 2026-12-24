@@ -1,6 +1,6 @@
 # Incular gaps
 
-Problems in Incular 0.1.3 that Spoutpeak works around. Each entry says what
+Problems in Incular that Spoutpeak works around. Each entry says what
 goes wrong, what Flutter does, and what Spoutpeak does about it (and
 where). When Incular fixes one, remove the workaround and the entry.
 
@@ -12,9 +12,13 @@ callbacks, public transition controllers, tooltips over later siblings,
 transparent layers, infinite constraints, blur clipping, button centring,
 signal writes during a build, panics in `Simulation`).
 
-Re-checked against 0.1.3: none of the entries below is fixed. `Tooltip`,
-the controls `Button` and `Simulation` are unchanged, and 0.1.3 still has no
-video widget (its new `ImageStream` is the loading state of one image).
+Spoutpeak now builds against Incular's master, pinned to a commit in
+`Cargo.toml` (after 0.1.6, which is the newest release). With that update:
+- fixed: the desktop accessibility tree takes a semantic forest, so our
+  `incular-accessibility` patch is gone;
+- changed, see their entries: the video surface and `Simulation::click`;
+- the `Tooltip`, nested `GestureDetector` and `ButtonStyle` entries have not
+  been tried again. They were last confirmed on 0.1.3.
 
 ## Overlays and gestures
 
@@ -48,7 +52,9 @@ state-resolved background still happens in one frame.
 ## Media
 
 ### No video surface
-There is no widget that plays video or accepts decoded frames efficiently.
+There is no widget that plays video. Since 0.1.6, `Texture` shows frames that
+are already on the GPU (`external_texture`, `GpuDevice::open_shared_texture`),
+which would need a decoder in this process instead of ffmpeg child processes.
 - Workaround: ffmpeg child processes decode to raw RGBA, and every frame is
   uploaded as a new `ImageHandle` (`player/engine.rs`). This costs a full
   CPU copy and a texture upload per frame, and it limits resolution.
@@ -56,8 +62,9 @@ There is no widget that plays video or accepts decoded frames efficiently.
 ## Dev tooling
 
 ### `Simulation::click` cannot find poster cards by title
-A poster card (a `Button` holding an image, a title and a year) is not
-found by its title, even with a `Semantics` label around it; labels must
-match exactly and the card's label is not its title alone.
+A poster card (a `Button` holding an image, a title and a year) was not
+found by its title: labels had to match exactly and the card's label is not
+its title alone. Incular's changelog says one line of a merged label is now
+enough; try it before writing new scripts with coordinates.
 - Workaround: scripts click by coordinate (`clickat`, logical pixels;
   captures are physical, 1.5x on this machine).
