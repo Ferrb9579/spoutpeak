@@ -34,7 +34,7 @@ models. With FFmpeg and FFprobe on PATH, run
 to generate a test video and check actual preview-frame pixels.
 Full-screen screenshot baseline comparisons are not currently configured.
 
-Windows/Linux include checksum-verified FFmpeg 9.0 LGPL builds from
+Windows/Linux include checksum-verified FFmpeg 9.1 LGPL builds from
 [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds). macOS uses
 [Martin Riedl's static FFmpeg 9.0.2 GPL builds](https://ffmpeg.martin-riedl.de/),
 with pinned URLs and SHA-256 hashes in `macos-ffmpeg.json`. License files and
