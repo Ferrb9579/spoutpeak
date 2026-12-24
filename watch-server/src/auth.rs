@@ -15,28 +15,31 @@
 //! password, or a dead session), 409 (email taken), 429 (too many tries) or
 //! 503 (the database is unreachable).
 
+use crate::util::{Hold, RandomError, log, peer, random_bytes};
+use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
-use argon2::Argon2;
+use axum::Json;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
-use serde::Deserialize;
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use spoutpeak_protocol::Secret;
+use spoutpeak_protocol::accounts::{LogIn, Me, Refusal, RefusalCode, Session, SignUp, User};
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio_postgres::{Client, NoTls};
+use thiserror::Error;
+use tokio_postgres::{Client, NoTls, Row};
 
 /// Sessions not used for this long expire.
-const SESSION_DAYS: i64 = 90;
+const SESSION_SECONDS: i64 = 90 * 86_400;
 const MIN_PASSWORD: usize = 8;
 const MAX_PASSWORD: usize = 128;
 const MAX_NAME: usize = 32;
 const MAX_EMAIL: usize = 254;
+const MAX_TOKEN: usize = 128;
 /// Failed sign-ins allowed per address within [`WINDOW`].
 const LOGIN_TRIES: u32 = 10;
 /// Accounts made per address within [`WINDOW`].
@@ -50,16 +53,92 @@ mod embedded {
     refinery::embed_migrations!("migrations");
 }
 
-#[derive(Clone, Debug)]
-pub struct User {
-    pub id: i64,
-    pub email: String,
-    pub name: String,
+/// Something in the server or its database went wrong; for the log, not for
+/// the person asking.
+#[derive(Debug, Error)]
+pub enum AccountsError {
+    #[error("connecting to the database: {0}")]
+    Connect(#[source] tokio_postgres::Error),
+    #[error("migrating the database: {0}")]
+    Migrate(#[from] refinery::Error),
+    #[error("querying the database: {0}")]
+    Query(#[from] tokio_postgres::Error),
+    #[error("hashing a password: {0}")]
+    Hash(argon2::password_hash::Error),
+    #[error("a background task ended early: {0}")]
+    Task(#[from] tokio::task::JoinError),
+    #[error(transparent)]
+    Random(#[from] RandomError),
 }
 
-impl User {
-    fn json(&self) -> Value {
-        json!({ "id": self.id, "email": self.email, "name": self.name })
+/// Why a request is refused. The text is shown to the person.
+#[derive(Debug, Error)]
+pub enum AuthError {
+    #[error("This server has no accounts")]
+    Disabled,
+    #[error("Enter a valid email address")]
+    Email,
+    #[error("Enter a name of up to {MAX_NAME} characters")]
+    Name,
+    #[error("Use a password of {MIN_PASSWORD} to {MAX_PASSWORD} characters")]
+    Password,
+    #[error("An account with this email already exists")]
+    Taken,
+    #[error("Wrong email or password")]
+    Credentials,
+    #[error("Signed out: sign in again")]
+    Session,
+    #[error("Too many new accounts. Try again later.")]
+    TooManySignUps,
+    #[error("Too many attempts. Try again in a few minutes.")]
+    TooManyLogIns,
+    #[error("Accounts are unavailable right now. Try again soon.")]
+    Unavailable(#[from] AccountsError),
+}
+
+impl AuthError {
+    fn answer(&self) -> (StatusCode, RefusalCode) {
+        match self {
+            Self::Disabled => (StatusCode::SERVICE_UNAVAILABLE, RefusalCode::Disabled),
+            Self::Email => (StatusCode::BAD_REQUEST, RefusalCode::Email),
+            Self::Name => (StatusCode::BAD_REQUEST, RefusalCode::Name),
+            Self::Password => (StatusCode::BAD_REQUEST, RefusalCode::Password),
+            Self::Taken => (StatusCode::CONFLICT, RefusalCode::Taken),
+            Self::Credentials => (StatusCode::UNAUTHORIZED, RefusalCode::Credentials),
+            Self::Session => (StatusCode::UNAUTHORIZED, RefusalCode::Session),
+            Self::TooManySignUps | Self::TooManyLogIns => (StatusCode::TOO_MANY_REQUESTS, RefusalCode::Throttled),
+            Self::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, RefusalCode::Unavailable),
+        }
+    }
+}
+
+impl IntoResponse for AuthError {
+    fn into_response(self) -> Response {
+        if let Self::Unavailable(error) = &self {
+            log!("accounts: {error}");
+        }
+        let (status, error) = self.answer();
+        (status, Json(Refusal { error, message: self.to_string() })).into_response()
+    }
+}
+
+/// Attempts per address within [`WINDOW`].
+#[derive(Default)]
+struct Throttle(Mutex<HashMap<String, (u32, Instant)>>);
+
+impl Throttle {
+    /// Counts an attempt; false once the address has used up its window.
+    fn allow(&self, address: &str, limit: u32) -> bool {
+        let mut table = self.0.hold();
+        table.retain(|_, (_, start)| start.elapsed() < WINDOW);
+        let (attempts, _) = table.entry(address.to_owned()).or_insert((0, Instant::now()));
+        *attempts = attempts.saturating_add(1);
+        *attempts <= limit
+    }
+
+    /// The address has used up its window; counts nothing.
+    fn is_spent(&self, address: &str, limit: u32) -> bool {
+        self.0.hold().get(address).is_some_and(|(attempts, start)| *attempts >= limit && start.elapsed() < WINDOW)
     }
 }
 
@@ -67,54 +146,56 @@ impl User {
 pub struct Accounts {
     url: String,
     client: tokio::sync::Mutex<Option<Arc<Client>>>,
-    /// Per address: (attempts, window start), for sign-ins and sign-ups.
-    logins: Mutex<HashMap<String, (u32, Instant)>>,
-    signups: Mutex<HashMap<String, (u32, Instant)>>,
+    logins: Throttle,
+    signups: Throttle,
 }
 
 pub type Shared = Arc<Accounts>;
 
+/// An account as the database has it.
+struct Stored {
+    user: User,
+    password_hash: String,
+}
+
 impl Accounts {
     /// Connects and creates the tables when missing.
-    pub async fn open(url: String) -> Result<Shared, String> {
-        let accounts = Arc::new(Accounts {
+    pub async fn open(url: String) -> Result<Shared, AccountsError> {
+        let accounts = Self {
             url,
             client: tokio::sync::Mutex::new(None),
-            logins: Mutex::default(),
-            signups: Mutex::default(),
-        });
+            logins: Throttle::default(),
+            signups: Throttle::default(),
+        };
         accounts.migrate().await?;
-        Ok(accounts)
+        Ok(Arc::new(accounts))
     }
 
     /// Brings the database up to the newest migration, on a connection of
     /// its own (refinery needs it exclusively).
-    async fn migrate(&self) -> Result<(), String> {
+    async fn migrate(&self) -> Result<(), AccountsError> {
         let (mut client, connection) =
-            tokio_postgres::connect(&self.url, NoTls).await.map_err(|e| format!("database: {e}"))?;
+            tokio_postgres::connect(&self.url, NoTls).await.map_err(AccountsError::Connect)?;
         let driver = tokio::spawn(connection);
-        let report = embedded::migrations::runner()
-            .run_async(&mut client)
-            .await
-            .map_err(|e| format!("migrating the database: {e}"))?;
+        let report = embedded::migrations::runner().run_async(&mut client).await?;
         for migration in report.applied_migrations() {
-            println!("Applied migration {migration}");
+            log!("Applied migration {migration}");
         }
         drop(client);
         let _ = driver.await;
         Ok(())
     }
 
-    async fn client(&self) -> Result<Arc<Client>, String> {
+    async fn client(&self) -> Result<Arc<Client>, AccountsError> {
         let mut slot = self.client.lock().await;
         if let Some(client) = slot.as_ref().filter(|c| !c.is_closed()) {
             return Ok(client.clone());
         }
         let (client, connection) =
-            tokio_postgres::connect(&self.url, NoTls).await.map_err(|e| format!("database: {e}"))?;
+            tokio_postgres::connect(&self.url, NoTls).await.map_err(AccountsError::Connect)?;
         tokio::spawn(async move {
             if let Err(error) = connection.await {
-                eprintln!("database connection ended: {error}");
+                log!("database connection ended: {error}");
             }
         });
         let client = Arc::new(client);
@@ -123,95 +204,114 @@ impl Accounts {
     }
 
     /// The account a session token belongs to; refreshes its last use.
-    pub async fn user_for_token(&self, token: &str) -> Result<Option<User>, String> {
-        if token.is_empty() || token.len() > 128 {
+    pub async fn user_for_token(&self, token: &Secret) -> Result<Option<User>, AccountsError> {
+        if token.is_empty() || token.expose().len() > MAX_TOKEN {
             return Ok(None);
         }
         let client = self.client().await?;
         let now = unix_now();
-        let row = client
+        let session = client
             .query_opt(
                 "UPDATE sessions SET last_used = $2 WHERE token_hash = $1 AND last_used > $3 \
                  RETURNING account_id",
-                &[&hash_token(token), &now, &(now - SESSION_DAYS * 86_400)],
+                &[&hash_token(token), &now, &(now - SESSION_SECONDS)],
             )
-            .await
-            .map_err(|e| e.to_string())?;
-        let Some(row) = row else { return Ok(None) };
-        let id: i64 = row.get(0);
-        let row = client
-            .query_opt("SELECT email, name FROM accounts WHERE id = $1", &[&id])
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(row.map(|row| User { id, email: row.get(0), name: row.get(1) }))
+            .await?;
+        let Some(session) = session else { return Ok(None) };
+        let id: i64 = session.try_get("account_id")?;
+        let row = client.query_opt("SELECT id, email, name FROM accounts WHERE id = $1", &[&id]).await?;
+        Ok(row.as_ref().map(user_from).transpose()?)
     }
 
-    async fn new_session(&self, client: &Client, account: i64) -> Result<String, String> {
-        let token = random_token();
+    async fn find(&self, email: &str) -> Result<Option<Stored>, AccountsError> {
+        let row = self
+            .client()
+            .await?
+            .query_opt("SELECT id, email, name, password_hash FROM accounts WHERE email = $1", &[&email])
+            .await?;
+        let Some(row) = row else { return Ok(None) };
+        Ok(Some(Stored { user: user_from(&row)?, password_hash: row.try_get("password_hash")? }))
+    }
+
+    /// Adds an account; `None` when the email already has one.
+    async fn create(&self, email: &str, name: &str, password_hash: &str) -> Result<Option<User>, AccountsError> {
+        let row = self
+            .client()
+            .await?
+            .query_opt(
+                "INSERT INTO accounts (email, name, password_hash, created_at) VALUES ($1, $2, $3, $4) \
+                 ON CONFLICT (email) DO NOTHING RETURNING id, email, name",
+                &[&email, &name, &password_hash, &unix_now()],
+            )
+            .await?;
+        Ok(row.as_ref().map(user_from).transpose()?)
+    }
+
+    /// Signs `user` in.
+    async fn new_session(&self, user: User) -> Result<Session, AccountsError> {
+        let client = self.client().await?;
+        let token = random_token()?;
         let now = unix_now();
         client
             .execute(
                 "INSERT INTO sessions (token_hash, account_id, created_at, last_used) VALUES ($1, $2, $3, $3)",
-                &[&hash_token(&token), &account, &now],
+                &[&hash_token(&token), &user.id, &now],
             )
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
         // Expired sessions of this account go while we're here.
         let _ = client
             .execute(
                 "DELETE FROM sessions WHERE account_id = $1 AND last_used <= $2",
-                &[&account, &(now - SESSION_DAYS * 86_400)],
+                &[&user.id, &(now - SESSION_SECONDS)],
             )
             .await;
-        Ok(token)
+        Ok(Session { token, user })
+    }
+
+    async fn end_session(&self, token: &Secret) -> Result<(), AccountsError> {
+        self.client().await?.execute("DELETE FROM sessions WHERE token_hash = $1", &[&hash_token(token)]).await?;
+        Ok(())
     }
 }
 
-/// Counts an attempt; false once the address has used up its window.
-fn allow(table: &Mutex<HashMap<String, (u32, Instant)>>, key: &str, limit: u32) -> bool {
-    let mut table = table.lock().unwrap();
-    table.retain(|_, (_, start)| start.elapsed() < WINDOW);
-    let entry = table.entry(key.to_owned()).or_insert((0, Instant::now()));
-    entry.0 += 1;
-    entry.0 <= limit
+fn user_from(row: &Row) -> Result<User, tokio_postgres::Error> {
+    Ok(User { id: row.try_get("id")?, email: row.try_get("email")?, name: row.try_get("name")? })
 }
 
+/// Unix seconds, as the database stores them.
 fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+    i64::try_from(crate::util::unix_now()).unwrap_or(i64::MAX)
 }
 
 /// 32 bytes from the operating system's secure generator.
-fn random_token() -> String {
+fn random_token() -> Result<Secret, RandomError> {
     use base64::Engine;
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).expect("system random numbers");
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    let bytes = random_bytes::<32>()?;
+    Ok(Secret::new(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)))
 }
 
-fn hash_token(token: &str) -> String {
-    Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+fn hash_token(token: &Secret) -> String {
+    Sha256::digest(token.expose().as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn hash_password(password: String) -> Result<String, String> {
+fn hash_password(password: &Secret) -> Result<String, AccountsError> {
     // Argon2id with a fresh random salt from the operating system.
     Argon2::default()
-        .hash_password(password.as_bytes())
+        .hash_password(password.expose().as_bytes())
         .map(|hash| hash.to_string())
-        .map_err(|e| e.to_string())
+        .map_err(AccountsError::Hash)
 }
 
-fn password_matches(password: &str, hash: &str) -> bool {
+fn password_matches(password: &Secret, hash: &str) -> bool {
     PasswordHash::new(hash)
-        .is_ok_and(|parsed| Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+        .is_ok_and(|parsed| Argon2::default().verify_password(password.expose().as_bytes(), &parsed).is_ok())
 }
 
 /// A valid hash of nothing in particular: checked against when the email is
 /// unknown, so a wrong email takes as long as a wrong password.
 fn decoy_hash() -> &'static str {
-    static DECOY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    DECOY.get_or_init(|| hash_password("decoy password".into()).unwrap_or_default())
+    static DECOY: OnceLock<String> = OnceLock::new();
+    DECOY.get_or_init(|| hash_password(&Secret::new("decoy password")).unwrap_or_default())
 }
 
 pub fn normalize_email(email: &str) -> Option<String> {
@@ -232,56 +332,13 @@ pub fn clean_name(name: &str) -> Option<String> {
     (!name.is_empty() && name.chars().count() <= MAX_NAME).then_some(name)
 }
 
-fn fail(status: StatusCode, error: &str, message: &str) -> Response {
-    (status, Json(json!({ "error": error, "message": message }))).into_response()
-}
-
-/// The server runs without a database.
-fn disabled() -> Response {
-    fail(StatusCode::SERVICE_UNAVAILABLE, "disabled", "This server has no accounts")
-}
-
-fn unavailable(error: String) -> Response {
-    eprintln!("accounts: {error}");
-    fail(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "Accounts are unavailable right now. Try again soon.")
-}
-
-/// The client's address, as the proxy in front of us reports it.
-fn peer(headers: &HeaderMap, socket: SocketAddr) -> String {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|v| v.trim().to_owned())
-        .unwrap_or_else(|| socket.ip().to_string())
-}
-
-pub fn bearer(headers: &HeaderMap) -> String {
-    headers
+fn bearer(headers: &HeaderMap) -> Secret {
+    let token = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
-}
-
-#[derive(Deserialize)]
-pub struct SignUp {
-    #[serde(default)]
-    email: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    password: String,
-}
-
-#[derive(Deserialize)]
-pub struct LogIn {
-    #[serde(default)]
-    email: String,
-    #[serde(default)]
-    password: String,
+        .unwrap_or_default();
+    Secret::new(token.trim())
 }
 
 pub async fn signup(
@@ -289,45 +346,22 @@ pub async fn signup(
     ConnectInfo(socket): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(body): Json<SignUp>,
-) -> Response {
-    let Some(accounts) = accounts else { return disabled() };
-    let Some(email) = normalize_email(&body.email) else {
-        return fail(StatusCode::BAD_REQUEST, "email", "Enter a valid email address");
-    };
-    let Some(name) = clean_name(&body.name) else {
-        return fail(StatusCode::BAD_REQUEST, "name", "Enter a name of up to 32 characters");
-    };
-    let length = body.password.chars().count();
+) -> Result<Json<Session>, AuthError> {
+    let accounts = accounts.ok_or(AuthError::Disabled)?;
+    let email = normalize_email(&body.email).ok_or(AuthError::Email)?;
+    let name = clean_name(&body.name).ok_or(AuthError::Name)?;
+    let length = body.password.expose().chars().count();
     if !(MIN_PASSWORD..=MAX_PASSWORD).contains(&length) {
-        return fail(StatusCode::BAD_REQUEST, "password", "Use a password of 8 to 128 characters");
+        return Err(AuthError::Password);
     }
-    if !allow(&accounts.signups, &peer(&headers, socket), SIGNUPS) {
-        return fail(StatusCode::TOO_MANY_REQUESTS, "throttled", "Too many new accounts. Try again later.");
+    if !accounts.signups.allow(&peer(&headers, socket), SIGNUPS) {
+        return Err(AuthError::TooManySignUps);
     }
-    let hash = match tokio::task::spawn_blocking(move || hash_password(body.password)).await {
-        Ok(Ok(hash)) => hash,
-        _ => return fail(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Could not create the account"),
-    };
-    let client = match accounts.client().await {
-        Ok(client) => client,
-        Err(error) => return unavailable(error),
-    };
-    let row = client
-        .query_opt(
-            "INSERT INTO accounts (email, name, password_hash, created_at) VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (email) DO NOTHING RETURNING id",
-            &[&email, &name, &hash, &unix_now()],
-        )
-        .await;
-    let id: i64 = match row {
-        Ok(Some(row)) => row.get(0),
-        Ok(None) => return fail(StatusCode::CONFLICT, "taken", "An account with this email already exists"),
-        Err(error) => return unavailable(error.to_string()),
-    };
-    match accounts.new_session(&client, id).await {
-        Ok(token) => Json(json!({ "token": token, "user": User { id, email, name }.json() })).into_response(),
-        Err(error) => unavailable(error),
-    }
+    let hash = tokio::task::spawn_blocking(move || hash_password(&body.password))
+        .await
+        .map_err(AccountsError::Task)??;
+    let user = accounts.create(&email, &name, &hash).await?.ok_or(AuthError::Taken)?;
+    Ok(Json(accounts.new_session(user).await?))
 }
 
 pub async fn login(
@@ -335,62 +369,44 @@ pub async fn login(
     ConnectInfo(socket): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(body): Json<LogIn>,
-) -> Response {
-    let Some(accounts) = accounts else { return disabled() };
+) -> Result<Json<Session>, AuthError> {
+    let accounts = accounts.ok_or(AuthError::Disabled)?;
     let address = peer(&headers, socket);
-    if accounts.logins.lock().unwrap().get(&address).is_some_and(|(n, t)| *n >= LOGIN_TRIES && t.elapsed() < WINDOW)
-    {
-        return fail(StatusCode::TOO_MANY_REQUESTS, "throttled", "Too many attempts. Try again in a few minutes.");
+    if accounts.logins.is_spent(&address, LOGIN_TRIES) {
+        return Err(AuthError::TooManyLogIns);
     }
     let email = normalize_email(&body.email).unwrap_or_default();
-    let client = match accounts.client().await {
-        Ok(client) => client,
-        Err(error) => return unavailable(error),
+    let found = accounts.find(&email).await?;
+    let (user, hash) = match found {
+        Some(Stored { user, password_hash }) => (Some(user), password_hash),
+        None => (None, decoy_hash().to_owned()),
     };
-    let row = match client
-        .query_opt("SELECT id, name, password_hash FROM accounts WHERE email = $1", &[&email])
+    let matches = tokio::task::spawn_blocking(move || password_matches(&body.password, &hash))
         .await
-    {
-        Ok(row) => row,
-        Err(error) => return unavailable(error.to_string()),
+        .map_err(AccountsError::Task)?;
+    let Some(user) = user.filter(|_| matches) else {
+        accounts.logins.allow(&address, LOGIN_TRIES);
+        return Err(AuthError::Credentials);
     };
-    let found = row.map(|row| (row.get::<_, i64>(0), row.get::<_, String>(1), row.get::<_, String>(2)));
-    let hash = found.as_ref().map_or_else(|| decoy_hash().to_owned(), |(_, _, hash)| hash.clone());
-    let password = body.password;
-    let matches = tokio::task::spawn_blocking(move || password_matches(&password, &hash)).await.unwrap_or(false);
-    let Some((id, name, _)) = found.filter(|_| matches) else {
-        allow(&accounts.logins, &address, LOGIN_TRIES);
-        return fail(StatusCode::UNAUTHORIZED, "credentials", "Wrong email or password");
-    };
-    match accounts.new_session(&client, id).await {
-        Ok(token) => Json(json!({ "token": token, "user": User { id, email, name }.json() })).into_response(),
-        Err(error) => unavailable(error),
-    }
+    Ok(Json(accounts.new_session(user).await?))
 }
 
-pub async fn logout(State(accounts): State<Option<Shared>>, headers: HeaderMap) -> Response {
-    let Some(accounts) = accounts else { return disabled() };
+pub async fn logout(
+    State(accounts): State<Option<Shared>>,
+    headers: HeaderMap,
+) -> Result<StatusCode, AuthError> {
+    let accounts = accounts.ok_or(AuthError::Disabled)?;
     let token = bearer(&headers);
-    if token.is_empty() {
-        return StatusCode::NO_CONTENT.into_response();
+    if !token.is_empty() {
+        accounts.end_session(&token).await?;
     }
-    let client = match accounts.client().await {
-        Ok(client) => client,
-        Err(error) => return unavailable(error),
-    };
-    match client.execute("DELETE FROM sessions WHERE token_hash = $1", &[&hash_token(&token)]).await {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => unavailable(error.to_string()),
-    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn me(State(accounts): State<Option<Shared>>, headers: HeaderMap) -> Response {
-    let Some(accounts) = accounts else { return disabled() };
-    match accounts.user_for_token(&bearer(&headers)).await {
-        Ok(Some(user)) => Json(json!({ "user": user.json() })).into_response(),
-        Ok(None) => fail(StatusCode::UNAUTHORIZED, "session", "Signed out: sign in again"),
-        Err(error) => unavailable(error),
-    }
+pub async fn me(State(accounts): State<Option<Shared>>, headers: HeaderMap) -> Result<Json<Me>, AuthError> {
+    let accounts = accounts.ok_or(AuthError::Disabled)?;
+    let user = accounts.user_for_token(&bearer(&headers)).await?.ok_or(AuthError::Session)?;
+    Ok(Json(Me { user }))
 }
 
 #[cfg(test)]
@@ -414,27 +430,38 @@ mod tests {
 
     #[test]
     fn passwords_round_trip_through_argon2() {
-        let hash = hash_password("correct horse".into()).unwrap();
+        let hash = hash_password(&Secret::new("correct horse")).unwrap();
         assert!(hash.starts_with("$argon2id$"));
-        assert!(password_matches("correct horse", &hash));
-        assert!(!password_matches("wrong horse", &hash));
-        assert!(!password_matches("anything", decoy_hash()) || decoy_hash().is_empty());
+        assert!(password_matches(&Secret::new("correct horse"), &hash));
+        assert!(!password_matches(&Secret::new("wrong horse"), &hash));
+        assert!(!password_matches(&Secret::new("anything"), decoy_hash()) || decoy_hash().is_empty());
     }
 
     #[test]
     fn tokens_are_random_and_stored_hashed() {
-        let (a, b) = (random_token(), random_token());
+        let (a, b) = (random_token().unwrap(), random_token().unwrap());
         assert_ne!(a, b);
-        assert_eq!(a.len(), 43);
+        assert_eq!(a.expose().len(), 43);
         assert_eq!(hash_token(&a).len(), 64);
-        assert_ne!(hash_token(&a), a);
+        assert_ne!(hash_token(&a), a.expose());
     }
 
     #[test]
     fn throttle_stops_after_the_limit() {
-        let table = Mutex::default();
-        assert!((0..3).all(|_| allow(&table, "1.2.3.4", 3)));
-        assert!(!allow(&table, "1.2.3.4", 3));
-        assert!(allow(&table, "5.6.7.8", 3));
+        let table = Throttle::default();
+        assert!((0..3).all(|_| table.allow("1.2.3.4", 3)));
+        assert!(table.is_spent("1.2.3.4", 3));
+        assert!(!table.allow("1.2.3.4", 3));
+        assert!(table.allow("5.6.7.8", 3) && !table.is_spent("5.6.7.8", 3));
+    }
+
+    #[tokio::test]
+    async fn refusals_keep_their_wire_format() {
+        let response = AuthError::Taken.into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body, serde_json::json!({ "error": "taken", "message": "An account with this email already exists" }));
+        assert_eq!(AuthError::Password.to_string(), "Use a password of 8 to 128 characters");
     }
 }

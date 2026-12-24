@@ -1116,6 +1116,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "spoutpeak-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "spoutpeak-watch-server"
 version = "0.2.0"
 dependencies = [
@@ -1125,9 +1133,10 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "refinery",
- "serde",
  "serde_json",
  "sha2",
+ "spoutpeak-protocol",
+ "thiserror",
  "tokio",
  "tokio-postgres",
 ]

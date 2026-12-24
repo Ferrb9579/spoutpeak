@@ -141,8 +141,8 @@ jobs:
         with:
           workspaces: watch-server -> target
           key: watch-server
-      - run: cargo clippy --manifest-path watch-server/Cargo.toml --locked --release --all-targets
-      - run: cargo test --manifest-path watch-server/Cargo.toml --locked --release --all-targets
+      - run: cargo clippy --manifest-path watch-server/Cargo.toml --workspace --locked --release --all-targets
+      - run: cargo test --manifest-path watch-server/Cargo.toml --workspace --locked --release --all-targets
       - run: cargo build --manifest-path watch-server/Cargo.toml --locked --release
       - name: Test health endpoint
         run: python ci/smoke_server.py
