@@ -17,7 +17,7 @@ mobile = ["incular/mobile", "incular/platform-verifier"]
 # The current master, which is ahead of the crates.io release. Pinned, so an
 # update is a reviewed change of `rev`. The dictionaries make Chinese, Japanese
 # and Thai wrap the same on every system instead of depending on its own.
-incular = { git = "https://github.com/FabortLabs/incular", rev = "a6b85df83e98adcd6def3048f59fbf8bcb28fbd3", default-features = false, features = ["controls", "material", "bundled-dictionaries"] }
+incular = { git = "https://github.com/FabortLabs/incular", rev = "8222677bd04e12f805a10548ed5efbcbfd4d3cb4", default-features = false, features = ["controls", "material", "bundled-dictionaries"] }
 thiserror = "2.0.18"
 # The watch-together messages, shared with the server.
 spoutpeak-protocol = { path = "watch-server/protocol" }

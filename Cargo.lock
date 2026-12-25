@@ -2829,7 +2829,7 @@ checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
 [[package]]
 name = "incular"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "incular-accessibility",
  "incular-android",
@@ -2860,7 +2860,7 @@ dependencies = [
 [[package]]
 name = "incular-accessibility"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "accesskit",
  "incular-core",
@@ -2870,7 +2870,7 @@ dependencies = [
 [[package]]
 name = "incular-android"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "incular-accessibility",
  "incular-config",
@@ -2893,7 +2893,7 @@ dependencies = [
 [[package]]
 name = "incular-animation"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "futures-core",
  "incular-core",
@@ -2902,7 +2902,7 @@ dependencies = [
 [[package]]
 name = "incular-assets"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2915,7 +2915,7 @@ dependencies = [
 [[package]]
 name = "incular-config"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "icu_datetime",
  "icu_decimal",
@@ -2931,7 +2931,7 @@ dependencies = [
 [[package]]
 name = "incular-controls"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "bitflags 2.13.2",
  "incular-config",
@@ -2948,7 +2948,7 @@ dependencies = [
 [[package]]
 name = "incular-core"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "bitflags 2.13.2",
  "foldhash 0.2.0",
@@ -2972,7 +2972,7 @@ dependencies = [
 [[package]]
 name = "incular-desktop"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -3005,7 +3005,7 @@ dependencies = [
 [[package]]
 name = "incular-gestures"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "incular-core",
  "thiserror 2.0.21",
@@ -3014,7 +3014,7 @@ dependencies = [
 [[package]]
 name = "incular-host"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "incular-config",
  "incular-core",
@@ -3027,7 +3027,7 @@ dependencies = [
 [[package]]
 name = "incular-image"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "futures-channel",
  "gif",
@@ -3048,7 +3048,7 @@ dependencies = [
 [[package]]
 name = "incular-ios"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "block2 0.6.2",
  "incular-accessibility",
@@ -3071,7 +3071,7 @@ dependencies = [
 [[package]]
 name = "incular-layout"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "incular-config",
  "incular-core",
@@ -3080,7 +3080,7 @@ dependencies = [
 [[package]]
 name = "incular-linux"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "ashpd",
  "futures-util",
@@ -3100,7 +3100,7 @@ dependencies = [
 [[package]]
 name = "incular-macos"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "block2 0.6.2",
  "incular-config",
@@ -3124,11 +3124,13 @@ dependencies = [
 [[package]]
 name = "incular-material"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
+ "incular-animation",
  "incular-config",
  "incular-controls",
  "incular-core",
+ "incular-material-icons",
  "incular-navigation",
  "incular-rendering",
  "incular-scroll",
@@ -3140,9 +3142,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "incular-material-icons"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
+dependencies = [
+ "incular-core",
+ "incular-rendering",
+ "incular-widgets",
+]
+
+[[package]]
 name = "incular-mobile"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "icu_properties",
  "icu_segmenter",
@@ -3161,7 +3173,7 @@ dependencies = [
 [[package]]
 name = "incular-navigation"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "incular-animation",
  "incular-core",
@@ -3175,7 +3187,7 @@ dependencies = [
 [[package]]
 name = "incular-platform"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "directories",
  "incular-config",
@@ -3191,7 +3203,7 @@ dependencies = [
 [[package]]
 name = "incular-rendering"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "i_curve",
  "incular-assets",
@@ -3206,7 +3218,7 @@ dependencies = [
 [[package]]
 name = "incular-runtime"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "bitflags 2.13.2",
  "console_error_panic_hook",
@@ -3239,7 +3251,7 @@ dependencies = [
 [[package]]
 name = "incular-scroll"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "incular-animation",
  "incular-config",
@@ -3251,7 +3263,7 @@ dependencies = [
 [[package]]
 name = "incular-segmenter"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "icu_provider",
  "icu_segmenter",
@@ -3261,7 +3273,7 @@ dependencies = [
 [[package]]
 name = "incular-semantics"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "incular-core",
 ]
@@ -3269,7 +3281,7 @@ dependencies = [
 [[package]]
 name = "incular-text"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "bitflags 2.13.2",
  "icu_properties",
@@ -3295,7 +3307,7 @@ dependencies = [
 [[package]]
 name = "incular-wgpu"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "ab_glyph_rasterizer",
  "ash",
@@ -3327,7 +3339,7 @@ dependencies = [
 [[package]]
 name = "incular-widgets"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "bitflags 2.13.2",
  "futures-channel",
@@ -3358,7 +3370,7 @@ dependencies = [
 [[package]]
 name = "incular-windows"
 version = "0.1.6"
-source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+source = "git+https://github.com/FabortLabs/incular?rev=8222677bd04e12f805a10548ed5efbcbfd4d3cb4#8222677bd04e12f805a10548ed5efbcbfd4d3cb4"
 dependencies = [
  "crash-handler",
  "incular-config",
