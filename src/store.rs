@@ -28,6 +28,29 @@ impl PlayerKind {
     }
 }
 
+/// How the phone's player uses the screen around a camera notch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScreenFit {
+    /// The picture stays beside or below the notch.
+    #[default]
+    AvoidNotch,
+    /// The whole screen, notch included; nothing of the picture is cut off.
+    Whole,
+    /// No black bars: the picture covers the screen and loses its edges.
+    Fill,
+}
+
+impl ScreenFit {
+    pub const ALL: [ScreenFit; 3] = [Self::AvoidNotch, Self::Whole, Self::Fill];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AvoidNotch => "Avoid notch",
+            Self::Whole => "Whole screen",
+            Self::Fill => "Fill and crop",
+        }
+    }
+}
+
 /// Outline drawn around subtitle glyphs (YouTube's "character edge style").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SubtitleEdge {
@@ -103,6 +126,10 @@ pub struct Settings {
     pub subtitle_style: SubtitleStyle,
     /// Picture brightness multiplier in the built-in player (1 = unchanged).
     pub brightness: f32,
+    /// The phone's player around a camera notch.
+    pub screen_fit: ScreenFit,
+    /// The player's controls keep clear of the notch when the video does not.
+    pub controls_avoid_notch: bool,
     /// Upper bound on the decoded picture height of the built-in player.
     pub max_video_height: u32,
     pub autoplay_next: bool,
@@ -153,6 +180,8 @@ impl Default for Settings {
             subtitle_size: 28.0,
             subtitle_style: SubtitleStyle::default(),
             brightness: 1.0,
+            screen_fit: ScreenFit::default(),
+            controls_avoid_notch: true,
             max_video_height: 720,
             autoplay_next: true,
             up_next_seconds: 30,

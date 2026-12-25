@@ -126,7 +126,9 @@ pub fn frame(app: &App, content: Widget) -> Widget {
     // bottom edge themselves; others reach the gesture area like the ambient
     // backdrop does.
     if MOBILE {
-        return SafeArea::new(content).bottom(false).into();
+        // The player decides for itself (`player::page`).
+        let clear = app.current_route() != Route::Player;
+        return SafeArea::new(content).left(clear).top(clear).right(clear).bottom(false).into();
     }
     let app = app.clone();
     LayoutBuilder::new(move |_, _| {

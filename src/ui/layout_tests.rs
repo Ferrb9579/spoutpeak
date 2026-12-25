@@ -312,6 +312,10 @@ const PLAYER_SCENES: &[Scene] = &[
     ("player sync", |a| play(a, Menu::Sync)),
     ("player subtitle style", |a| play(a, Menu::SubtitleStyle)),
     ("player picture", |a| play(a, Menu::Picture)),
+    ("player picture, whole screen", |a| {
+        a.profile.write(|p| p.settings.screen_fit = crate::store::ScreenFit::Whole);
+        play(a, Menu::Picture);
+    }),
     ("player room", |a| { sign_in(a); enter_room(a); play(a, Menu::Together); }),
     ("player more", |a| play(a, Menu::More)),
     ("player peers", |a| play(a, Menu::Peers)),

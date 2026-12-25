@@ -1,15 +1,19 @@
 package io.github.ferrb9579.spoutpeak
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.GestureDetector
@@ -20,6 +24,8 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -225,9 +231,33 @@ internal class PlayerView(context: Context) : FrameLayout(context) {
     }
 
     private fun resize(size: VideoSize) {
-        if (size.width > 0 && size.height > 0) {
-            frame.setAspectRatio(size.width * size.pixelWidthHeightRatio / size.height)
+        if (size.width <= 0 || size.height <= 0) return
+        val ratio = size.width * size.pixelWidthHeightRatio / size.height
+        frame.setAspectRatio(ratio)
+        // Beside a menu the cut off edges would show, and on a phone held the other way most of
+        // the picture would be cut off.
+        val fills = Player.overlay.optString("fit") == "fill" && !hasPanel && (ratio > 1) == (width > height)
+        frame.resizeMode =
+            if (fills) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+    }
+
+    /** Up to Android 14 a window only goes behind a notch when it asks to. */
+    private fun useNotch(isWanted: Boolean) {
+        if (Build.VERSION.SDK_INT < 28) return
+        val window = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>().firstOrNull()?.window ?: return
+        val mode = when {
+            !isWanted -> WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+            Build.VERSION.SDK_INT >= 30 -> WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            else -> WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
+        if (window.attributes.layoutInDisplayCutoutMode == mode) return
+        window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = mode }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        useNotch(false)
     }
 
     /** Gives the player the view that can show the wanted brightness. */
@@ -303,6 +333,9 @@ internal class PlayerView(context: Context) : FrameLayout(context) {
         upNextLabel.text = "UP NEXT IN ${seconds}s"
         upNextTitle.text = state.optString("nextTitle")
 
+        useNotch(state.optString("fit", "avoid") != "avoid")
+        player?.let { resize(it.videoSize) }
+        keepControlsClear()
         style(state)
         if (hasPanel) showControls(false)
         updateTime()
@@ -424,26 +457,38 @@ internal class PlayerView(context: Context) : FrameLayout(context) {
             arrange(width < dp(600))
             refresh()
         }
-        val cutout = if (android.os.Build.VERSION.SDK_INT >= 28) rootWindowInsets?.displayCutout else null
-        val fillsWidth = width >= rootView.width
-        controls.setPadding(
-            maxOf(dp(12), cutoutLeft(cutout)),
-            dp(8),
-            if (fillsWidth) maxOf(dp(12), cutoutRight(cutout)) else dp(12),
-            maxOf(dp(8), navigationBar()),
-        )
     }
 
-    /** The height of Android's own bar at the bottom; nothing in full screen. */
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        // Turning the phone around moves the notch to the other side, and nothing else.
+        post { keepControlsClear() }
+        return super.onApplyWindowInsets(insets)
+    }
+
+    /** Keeps the controls off the notch and Android's own bars, where this view reaches under them. */
     @Suppress("DEPRECATION")
-    private fun navigationBar() =
-        if (Player.overlay.optBoolean("fullscreen")) 0 else rootWindowInsets?.systemWindowInsetBottom ?: 0
-
-    @SuppressLint("NewApi")
-    private fun cutoutLeft(cutout: android.view.DisplayCutout?) = cutout?.safeInsetLeft ?: 0
-
-    @SuppressLint("NewApi")
-    private fun cutoutRight(cutout: android.view.DisplayCutout?) = cutout?.safeInsetRight ?: 0
+    private fun keepControlsClear() {
+        val insets = rootWindowInsets ?: return
+        val notch = Rect()
+        if (Build.VERSION.SDK_INT >= 28 && Player.overlay.optBoolean("controlsAvoidNotch", true)) {
+            insets.displayCutout?.run { notch.set(safeInsetLeft, safeInsetTop, safeInsetRight, safeInsetBottom) }
+        }
+        if (!Player.overlay.optBoolean("fullscreen")) {
+            notch.set(
+                maxOf(notch.left, insets.systemWindowInsetLeft),
+                maxOf(notch.top, insets.systemWindowInsetTop),
+                maxOf(notch.right, insets.systemWindowInsetRight),
+                maxOf(notch.bottom, insets.systemWindowInsetBottom),
+            )
+        }
+        val (x, y) = IntArray(2).also(::getLocationInWindow)
+        controls.setPadding(
+            maxOf(dp(12), notch.left - x),
+            dp(8) + maxOf(0, notch.top - y),
+            maxOf(dp(12), notch.right - (rootView.width - x - width)),
+            maxOf(dp(8), notch.bottom - (rootView.height - y - height)),
+        )
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean = gestures.onTouchEvent(event)

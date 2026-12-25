@@ -521,7 +521,7 @@ fn window(app: &App) -> Widget {
     }
 
     let content: Widget = match route {
-        Route::Player => page.wrap(island(app, player::screen)),
+        Route::Player => page.wrap(island(app, player::page)),
         Route::Detail => {
             let screen = page.wrap(island(app, detail::screen));
             Builder::new(move |context| above_keyboard(context, 0.0, screen.clone())).into()

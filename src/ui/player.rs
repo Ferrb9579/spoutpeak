@@ -5,7 +5,7 @@ use crate::player::{Menu, Status, SubChoice};
 use crate::player::engine::MAX_VOLUME;
 use crate::player::preview::{PreviewFrame, SeekPreview};
 use crate::state::App;
-use crate::store::{SubtitleEdge, SubtitleStyle};
+use crate::store::{ScreenFit, SubtitleEdge, SubtitleStyle};
 use crate::theme::*;
 use crate::util::{format_bytes, format_speed, format_time, language_name};
 use incular::controls::{Button, ButtonStyle, StateColor};
@@ -1146,6 +1146,25 @@ fn picture_panel(app: &App) -> Panel {
         ),
         16.0,
     );
+    if MOBILE && PLAYS_VIDEO {
+        panel.gap(16.0);
+        panel.push(Padding::new(EdgeInsets::only(4.0, 0.0, 0.0, 0.0), text("Screen", 13.0, FontWeight::W700, TEXT)), 20.0);
+        panel.gap(8.0);
+        let current = app.profile.peek(|p| p.settings.screen_fit);
+        for fit in ScreenFit::ALL {
+            let app = app.clone();
+            let choose = move || app.update_settings(|s| s.screen_fit = fit);
+            panel.push(menu_item(fit.label().into(), fit == current, choose), MENU_ROW);
+        }
+        if current != ScreenFit::AvoidNotch {
+            let avoids = app.profile.peek(|p| p.settings.controls_avoid_notch);
+            let app = app.clone();
+            panel.gap(8.0);
+            panel.push(menu_item("Keep controls off the notch".into(), avoids, move || {
+                app.update_settings(|s| s.controls_avoid_notch = !avoids)
+            }), MENU_ROW);
+        }
+    }
     panel.gap(6.0);
     panel
 }
@@ -2145,12 +2164,14 @@ fn phone_picture(app: &App, menu: Menu, is_playing: bool) -> Widget {
     #[cfg(target_os = "android")]
     crate::player::native::show_overlay(app);
     let app = app.clone();
-    LayoutBuilder::new(move |_, constraints| {
+    LayoutBuilder::new(move |context, constraints| {
         let (width, height) = (constraints.max_width(), constraints.max_height());
         let wide = width > height;
+        // A notch at the menu's side, unless `page` already keeps clear of it.
+        let notch = if wide { MediaQuery::padding_of(context).right } else { 0.0 };
         // At least a strip of the picture stays, to tap the menu away.
         let panel = if menu == Menu::None { 0.0 } else if wide {
-            PHONE_PANEL.min(width - 120.0)
+            (PHONE_PANEL + notch).min(width - 120.0)
         } else {
             (height - width * 9.0 / 16.0).max(height * 0.5)
         };
@@ -2164,7 +2185,7 @@ fn phone_picture(app: &App, menu: Menu, is_playing: bool) -> Widget {
             Container::new().color(Color::BLACK).into()
         }).into()];
         if menu != Menu::None {
-            layers.push(Padding::new(side, phone_panel(&app, menu)).into());
+            layers.push(Padding::new(side, phone_panel(&app, menu, notch)).into());
         }
         #[cfg(target_os = "android")]
         {
@@ -2179,7 +2200,7 @@ fn phone_picture(app: &App, menu: Menu, is_playing: bool) -> Widget {
     .into()
 }
 
-fn phone_panel(app: &App, menu: Menu) -> Widget {
+fn phone_panel(app: &App, menu: Menu, notch: f32) -> Widget {
     let app = app.clone();
     Builder::new(move |context| {
         let content: Widget = match menu {
@@ -2215,13 +2236,24 @@ fn phone_panel(app: &App, menu: Menu) -> Widget {
             .cross_axis_alignment(CrossAxisAlignment::Stretch);
         let keyboard = MediaQuery::view_insets_of(context).bottom;
         MediaQuery::with_clamped_text_scaling(0.8, 1.1, Container::new().color(Color::rgba(24, 24, 24, 255)).child(
-            Padding::new(EdgeInsets::only(0.0, 0.0, 0.0, keyboard), body),
+            Padding::new(EdgeInsets::only(0.0, 0.0, notch, keyboard), body),
         ))
     })
     .into()
 }
 
-pub fn screen(app: &App) -> Widget {
+/// The player, clear of a phone's notch unless the video should go behind it.
+/// Its own controls keep clear of it then.
+pub fn page(app: &App) -> Widget {
+    if !MOBILE {
+        return screen(app);
+    }
+    let is_playing = app.player.state.read(|s| s.status == Status::Playing);
+    let clear = !is_playing || app.profile.read(|p| p.settings.screen_fit) == ScreenFit::AvoidNotch;
+    SafeArea::new(screen(app)).left(clear).top(clear).right(clear).bottom(false).into()
+}
+
+fn screen(app: &App) -> Widget {
     let (stage, status, title, subtitle, visible, menu, stalled, has_video, torrent, next, brightness) =
         app.player.state.read(|s| {
             (

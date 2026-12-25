@@ -3,7 +3,7 @@
 use super::motion;
 use super::widgets::*;
 use crate::state::App;
-use crate::store::{DownloadFormat, PlayerKind, ReadAhead, Settings};
+use crate::store::{DownloadFormat, PlayerKind, ReadAhead, ScreenFit, Settings};
 use crate::streaming::TorrentProfile;
 use crate::theme::*;
 use crate::util::language_name;
@@ -565,8 +565,28 @@ fn playback_card(app: &App, settings: &Settings) -> Widget {
     if MOBILE {
         // The players are desktop programs (ffmpeg, VLC, mpv); only the
         // track preferences apply here.
-        children.push(muted("Video playback isn't available on this device yet."));
-        children.push(gap(4.0));
+        if PLAYS_VIDEO {
+            children.push(setting_row(
+                "Screen",
+                "Whether videos also use the part of the screen around the camera",
+                choices(
+                    app,
+                    ScreenFit::ALL.iter().map(|fit| (fit.label().to_owned(), *fit)).collect(),
+                    settings.screen_fit,
+                    |s, v| s.screen_fit = v,
+                ),
+            ));
+            if settings.screen_fit != ScreenFit::AvoidNotch {
+                children.push(switch_row(
+                    "Keep controls off the notch",
+                    "Turn off to let the player's buttons use the whole screen too",
+                    toggle(app, settings.controls_avoid_notch, |s, v| s.controls_avoid_notch = v),
+                ));
+            }
+        } else {
+            children.push(muted("Video playback isn't available on this device yet."));
+            children.push(gap(4.0));
+        }
         children.push(setting_row(
             "Subtitles",
             "Turned on automatically when available",
