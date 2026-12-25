@@ -7,15 +7,68 @@
 //! Optionally the saved file is then converted to MP4 (see `crate::convert`).
 
 use crate::addons::http;
+use crate::convert::ConvertError;
+use crate::error::NetworkError;
+use crate::streaming::{InfoHash, TorrentError};
 use crate::addons::types::{Meta, Stream, StreamSource, Video};
 use crate::state::{App, spawn, ui};
 use crate::store::DownloadFormat;
-use crate::util::data_dir;
+use crate::util::{Hold, background, data_dir};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+/// Why a download or its conversion stopped.
+#[derive(Debug, thiserror::Error)]
+pub enum DownloadError {
+    /// By the user, through Pause, Cancel or Delete.
+    #[error("cancelled")]
+    Cancelled,
+    #[error("Playlist (HLS) streams can't be downloaded")]
+    Playlist,
+    #[error("This stream can't be downloaded")]
+    Unsupported,
+    #[error("Could not connect: {0}")]
+    Connect(#[from] NetworkError),
+    #[error("Server answered HTTP {0}")]
+    Status(u16),
+    #[error("The download stalled")]
+    Stalled,
+    #[error("Connection lost: {0}")]
+    ConnectionLost(#[source] NetworkError),
+    #[error("The connection closed early")]
+    ClosedEarly,
+    #[error("Could not write the file: {0}")]
+    Write(#[source] std::io::Error),
+    #[error("Could not save the file: {0}")]
+    Save(#[source] std::io::Error),
+    #[error(transparent)]
+    Torrent(TorrentError),
+    #[error(transparent)]
+    Convert(ConvertError),
+    #[error("The download stopped unexpectedly: {0}")]
+    Task(#[from] tokio::task::JoinError),
+}
+
+impl From<TorrentError> for DownloadError {
+    fn from(error: TorrentError) -> Self {
+        match error {
+            TorrentError::Cancelled => Self::Cancelled,
+            error => Self::Torrent(error),
+        }
+    }
+}
+
+impl From<ConvertError> for DownloadError {
+    fn from(error: ConvertError) -> Self {
+        match error {
+            ConvertError::Cancelled => Self::Cancelled,
+            error => Self::Convert(error),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DownloadStatus {
@@ -25,6 +78,7 @@ pub enum DownloadStatus {
     /// Re-encoding the saved file into the chosen format.
     Converting,
     Done,
+    /// With the reason as shown: the list is saved, errors aren't.
     Failed(String),
     Cancelled,
     /// Stopped by the user; Resume continues from what is on disk.
@@ -94,9 +148,9 @@ impl Download {
             .map(|t| (self.received as f64 / t as f64).clamp(0.0, 1.0) as f32)
     }
 
-    fn info_hash(&self) -> Option<String> {
+    fn info_hash(&self) -> Option<InfoHash> {
         match self.stream.source() {
-            StreamSource::Torrent { info_hash, .. } => Some(info_hash.to_ascii_lowercase()),
+            StreamSource::Torrent { info_hash, .. } => info_hash.parse().ok(),
             _ => None,
         }
     }
@@ -115,6 +169,7 @@ pub fn clean_staging(list: &[Download]) {
         .iter()
         .filter(|d| !matches!(d.status, DownloadStatus::Done))
         .filter_map(Download::info_hash)
+        .map(|hash| hash.to_string())
         .collect();
     let Ok(entries) = std::fs::read_dir(staging_folder()) else { return };
     for entry in entries.flatten() {
@@ -127,26 +182,25 @@ pub fn clean_staging(list: &[Download]) {
 
 /// Hard-links `from` to `to` (same drive: instant, no extra space), else
 /// copies it.
-async fn link_or_copy(from: PathBuf, to: PathBuf) -> Result<(), String> {
+async fn link_or_copy(from: PathBuf, to: PathBuf) -> Result<(), DownloadError> {
     tokio::task::spawn_blocking(move || {
         std::fs::hard_link(&from, &to)
             .or_else(|_| std::fs::copy(&from, &to).map(|_| ()))
-            .map_err(|e| format!("Could not save the file: {e}"))
+            .map_err(DownloadError::Save)
     })
-    .await
-    .map_err(|e| e.to_string())?
+    .await?
 }
 
 static CUSTOM_FOLDER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// Uses `dir` for new downloads; empty restores the default.
 pub fn set_custom_folder(dir: &str) {
-    *CUSTOM_FOLDER.lock().unwrap() = dir.trim().to_owned();
+    *CUSTOM_FOLDER.hold() = dir.trim().to_owned();
 }
 
 /// The chosen folder, else `<Downloads>/Spoutpeak`.
 pub fn folder() -> PathBuf {
-    let custom = CUSTOM_FOLDER.lock().unwrap().clone();
+    let custom = CUSTOM_FOLDER.hold().clone();
     let dir = if custom.is_empty() {
         dirs::download_dir()
             .unwrap_or_else(|| data_dir().join("downloads"))
@@ -183,7 +237,7 @@ pub fn load() -> Vec<Download> {
 fn save(list: &[Download]) {
     if let Ok(bytes) = serde_json::to_vec_pretty(list) {
         let path = list_path();
-        std::thread::spawn(move || {
+        background("save-downloads", move || {
             let temp = path.with_extension("tmp");
             if std::fs::write(&temp, bytes).is_ok() {
                 let _ = std::fs::rename(&temp, &path);
@@ -266,14 +320,14 @@ async fn fetch(
     part: PathBuf,
     cancel: Arc<AtomicBool>,
     report: impl Fn(Progress) + Send + 'static,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, DownloadError> {
     use tokio::io::AsyncWriteExt;
 
     if url.contains(".m3u8") {
-        return Err("Playlist (HLS) streams can't be downloaded".into());
+        return Err(DownloadError::Playlist);
     }
     let existing = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
-    let mut request = http().get(&url).timeout(Duration::from_secs(60 * 60 * 24));
+    let mut request = http()?.get(&url).timeout(Duration::from_secs(60 * 60 * 24));
     for (key, value) in &headers {
         request = request.header(key, value);
     }
@@ -283,10 +337,10 @@ async fn fetch(
     let mut response = request
         .send()
         .await
-        .map_err(|e| format!("Could not connect: {e}"))?;
+        .map_err(NetworkError::from)?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("Server answered HTTP {}", status.as_u16()));
+        return Err(DownloadError::Status(status.as_u16()));
     }
     let content_type = response
         .headers()
@@ -294,7 +348,7 @@ async fn fetch(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     if content_type.as_deref().is_some_and(|t| t.contains("mpegurl")) {
-        return Err("Playlist (HLS) streams can't be downloaded".into());
+        return Err(DownloadError::Playlist);
     }
     let resumed = status == reqwest::StatusCode::PARTIAL_CONTENT && existing > 0;
     let start = if resumed { existing } else { 0 };
@@ -304,7 +358,7 @@ async fn fetch(
     } else {
         tokio::fs::File::create(&part).await
     }
-    .map_err(|e| format!("Could not write the file: {e}"))?;
+    .map_err(DownloadError::Write)?;
     report(Progress::Started { total, received: start });
 
     let mut received = start;
@@ -314,17 +368,17 @@ async fn fetch(
     loop {
         if cancel.load(Ordering::Acquire) {
             let _ = file.flush().await;
-            return Err("cancelled".into());
+            return Err(DownloadError::Cancelled);
         }
         let chunk = match tokio::time::timeout(Duration::from_secs(120), response.chunk()).await {
-            Err(_) => return Err("The download stalled".into()),
-            Ok(Err(e)) => return Err(format!("Connection lost: {e}")),
+            Err(_) => return Err(DownloadError::Stalled),
+            Ok(Err(e)) => return Err(DownloadError::ConnectionLost(e.into())),
             Ok(Ok(None)) => break,
             Ok(Ok(Some(chunk))) => chunk,
         };
         file.write_all(&chunk)
             .await
-            .map_err(|e| format!("Could not write the file: {e}"))?;
+            .map_err(DownloadError::Write)?;
         received += chunk.len() as u64;
         window_bytes += chunk.len() as u64;
         if last_report.elapsed() >= Duration::from_millis(500) {
@@ -337,9 +391,9 @@ async fn fetch(
             }
         }
     }
-    file.flush().await.map_err(|e| format!("Could not write the file: {e}"))?;
+    file.flush().await.map_err(DownloadError::Write)?;
     if total.is_some_and(|t| received < t) {
-        return Err("The connection closed early".into());
+        return Err(DownloadError::ClosedEarly);
     }
     report(Progress::Tick { received, speed: 0.0, swarm: None });
     Ok(content_type)
@@ -436,11 +490,11 @@ impl App {
         };
         // Saved already, but the conversion did not finish (failed,
         // cancelled or the app closed): only convert again.
-        if let Some(file) = file.filter(|f| f.exists()) {
-            if format != DownloadFormat::Original {
-                self.convert_download(id, file);
-                return;
-            }
+        if format != DownloadFormat::Original
+            && let Some(file) = file.filter(|f| f.exists())
+        {
+            self.convert_download(id, file);
+            return;
         }
         let headers: Vec<(String, String)> = stream
             .behavior_hints
@@ -477,7 +531,7 @@ impl App {
                         let target = unique_file(&stem, &ext);
                         tokio::fs::rename(&part, &target)
                             .await
-                            .map_err(|e| format!("Could not save: {e}"))?;
+                            .map_err(DownloadError::Save)?;
                         Ok(target)
                     }
                     StreamSource::Torrent { info_hash, file_idx, trackers } => {
@@ -511,13 +565,13 @@ impl App {
                             .unwrap_or_else(|| "mkv".to_owned());
                         let target = unique_file(&stem, &ext);
                         link_or_copy(downloaded.path, target.clone()).await?;
-                        crate::streaming::finish_download(&info_hash, &staging);
+                        crate::streaming::finish_download(info_hash.parse()?, &staging);
                         Ok(target)
                     }
-                    _ => Err("This stream can't be downloaded".to_owned()),
+                    _ => Err(DownloadError::Unsupported),
                 }
             },
-            move |app, result: Result<PathBuf, String>| match result {
+            move |app, result: Result<PathBuf, DownloadError>| match result {
                 Ok(target) => {
                     app.update_download(id, |d| {
                         d.file = Some(target.clone());
@@ -531,7 +585,7 @@ impl App {
                         app.convert_download(id, target);
                     }
                 }
-                Err(error) => app.download_failed(id, error),
+                Err(error) => app.download_failed(id, &error),
             },
         );
     }
@@ -558,7 +612,7 @@ impl App {
                     ui(move |app| app.update_download(id, |d| d.encoder = encoder.map(|e| e.label)));
                     let last = std::sync::Mutex::new(Instant::now());
                     let used = crate::convert::convert(&source, &temp, format, &cancel, |share| {
-                        let mut last = last.lock().unwrap();
+                        let mut last = last.hold();
                         if last.elapsed() >= Duration::from_millis(400) || share >= 1.0 {
                             *last = Instant::now();
                             ui(move |app| app.update_download(id, |d| d.converted = share));
@@ -567,11 +621,10 @@ impl App {
                     // The original goes; the MP4 takes its place.
                     let _ = std::fs::remove_file(&source);
                     let target = unique_file(&stem, "mp4");
-                    std::fs::rename(&temp, &target).map_err(|e| format!("Could not save: {e}"))?;
-                    Ok::<_, String>((target, used))
+                    std::fs::rename(&temp, &target).map_err(DownloadError::Save)?;
+                    Ok::<_, DownloadError>((target, used))
                 })
-                .await
-                .map_err(|e| e.to_string())?
+                .await?
             },
             move |app, result| match result {
                 Ok((target, used)) => {
@@ -585,7 +638,7 @@ impl App {
                     });
                     app.download_done(id);
                 }
-                Err(error) => app.download_failed(id, error),
+                Err(error) => app.download_failed(id, &error),
             },
         );
     }
@@ -601,16 +654,14 @@ impl App {
         self.save_downloads();
     }
 
-    fn download_failed(&self, id: u64, error: String) {
+    fn download_failed(&self, id: u64, error: &DownloadError) {
         self.update_download(id, |d| {
             d.speed = 0.0;
             d.swarm = None;
-            d.status = if error == "cancelled" && d.pausing {
-                DownloadStatus::Paused
-            } else if error == "cancelled" {
-                DownloadStatus::Cancelled
-            } else {
-                DownloadStatus::Failed(error)
+            d.status = match error {
+                DownloadError::Cancelled if d.pausing => DownloadStatus::Paused,
+                DownloadError::Cancelled => DownloadStatus::Cancelled,
+                error => DownloadStatus::Failed(error.to_string()),
             };
         });
         self.save_downloads();
@@ -711,7 +762,7 @@ impl App {
             let hash = item.info_hash();
             // Give a running task a moment to notice the cancel and close
             // its handle before the files go.
-            std::thread::spawn(move || {
+            background("delete-download", move || {
                 std::thread::sleep(Duration::from_millis(800));
                 let _ = std::fs::remove_file(part);
                 let _ = std::fs::remove_file(converting);
@@ -719,7 +770,7 @@ impl App {
                     let _ = std::fs::remove_file(file);
                 }
                 if let Some(hash) = hash {
-                    crate::streaming::finish_download(&hash, &staging_folder());
+                    crate::streaming::finish_download(hash, &staging_folder());
                 }
             });
         }

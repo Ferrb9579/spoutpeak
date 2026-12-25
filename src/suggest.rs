@@ -2,6 +2,7 @@
 //! publishes a list of searchable titles (`feed.json`), fetched once a day
 //! and cached. What is typed never leaves the device.
 
+use crate::addons::{AddonError, get_bytes};
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -75,7 +76,7 @@ fn parse(bytes: &[u8]) -> Option<Vec<Entry>> {
 
 /// The titles, from the cache while it is fresh, else from Cinemeta (a
 /// stale cache still serves when Cinemeta can't be reached).
-pub async fn load() -> Option<Vec<Entry>> {
+pub async fn load() -> Result<Vec<Entry>, AddonError> {
     let path = cache_path();
     let cached = tokio::fs::read(&path).await.ok();
     let fresh = tokio::fs::metadata(&path)
@@ -85,20 +86,19 @@ pub async fn load() -> Option<Vec<Entry>> {
         .and_then(|t| SystemTime::now().duration_since(t).ok())
         .is_some_and(|age| age < MAX_AGE);
     if fresh && let Some(entries) = cached.as_deref().and_then(parse) {
-        return Some(entries);
+        return Ok(entries);
     }
     let fetched = async {
-        let response = crate::addons::http().get(FEED_URL).send().await.ok()?;
-        let bytes = response.error_for_status().ok()?.bytes().await.ok()?;
-        let entries = parse(&bytes)?;
+        let bytes = get_bytes(FEED_URL).await?;
+        let entries = parse(&bytes).ok_or(AddonError::NoTitles)?;
         let temp = path.with_extension("tmp");
         if tokio::fs::write(&temp, &bytes).await.is_ok() {
             let _ = tokio::fs::rename(&temp, &path).await;
         }
-        Some(entries)
+        Ok(entries)
     }
     .await;
-    fetched.or_else(|| cached.as_deref().and_then(parse))
+    fetched.or_else(|error| cached.as_deref().and_then(parse).ok_or(error))
 }
 
 /// How well a name (as `words` / `joined`) matches the typed words, higher

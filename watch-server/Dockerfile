@@ -9,6 +9,7 @@ FROM rust:1-slim-bookworm AS build
 WORKDIR /src
 # Dependencies first, so code changes don't rebuild them.
 COPY Cargo.toml Cargo.lock* build.rs ./
+COPY protocol ./protocol
 RUN mkdir src && echo "fn main() {}" > src/main.rs \
     && cargo build --release && rm -rf src target/release/deps/watch_server*
 COPY src ./src

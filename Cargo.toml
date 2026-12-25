@@ -2,6 +2,7 @@
 name = "spoutpeak"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.99"
 default-run = "spoutpeak"
 description = "A native, addon-based media center built with Incular"
 
@@ -13,9 +14,13 @@ desktop = ["incular/desktop"]
 mobile = ["incular/mobile", "incular/platform-verifier"]
 
 [dependencies]
-# Developed against the local Incular checkout; switch back to a crates.io
-# version once the fixes this app needs are published.
-incular = { path = "../../INCULAR/incular/crates/incular", default-features = false, features = ["controls", "material"] }
+# The current master, which is ahead of the crates.io release. Pinned, so an
+# update is a reviewed change of `rev`. The dictionaries make Chinese, Japanese
+# and Thai wrap the same on every system instead of depending on its own.
+incular = { git = "https://github.com/FabortLabs/incular", rev = "a6b85df83e98adcd6def3048f59fbf8bcb28fbd3", default-features = false, features = ["controls", "material", "bundled-dictionaries"] }
+thiserror = "2.0.18"
+# The watch-together messages, shared with the server.
+spoutpeak-protocol = { path = "watch-server/protocol" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "fs", "io-util", "macros", "net", "process"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "gzip", "brotli"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -53,6 +58,26 @@ sonora = "0.3.0"
 [target.'cfg(target_os = "android")'.dependencies]
 webbrowser = "1"
 
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+# No panics outside tests (`clippy.toml` allows them there).
+[lints.clippy]
+exit = "deny"
+expect_used = "deny"
+get_unwrap = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+string_slice = "deny"
+todo = "deny"
+unchecked_time_subtraction = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
+
 [target.'cfg(windows)'.dependencies]
 # Size on disk of sparse torrent files (the cache limit). Same version
 # librqbit already uses.
@@ -62,6 +87,7 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Storage_F
 winresource = "0.1.34"
 
 [build-dependencies]
+thiserror = "2.0.18"
 resvg = { version = "0.50.0", default-features = false }
 
 [dev-dependencies]
@@ -84,4 +110,3 @@ debug = 1
 # See patches/README.md.
 [patch.crates-io]
 librqbit = { path = "patches/librqbit" }
-

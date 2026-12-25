@@ -98,7 +98,7 @@ pub(super) fn install(base: &Path) -> io::Result<()> {
                     let len = unsafe { GetModuleFileNameW(Some(module), &mut name) } as usize;
                     details.push_str(&format!(
                         "Module: {}\n",
-                        String::from_utf16_lossy(&name[..len])
+                        String::from_utf16_lossy(name.get(..len).unwrap_or(&name))
                     ));
                 }
             }
@@ -106,28 +106,11 @@ pub(super) fn install(base: &Path) -> io::Result<()> {
             // in a corrupt process. No application logger or application lock.
             let report = base.with_extension("native.txt");
             let _ = std::fs::write(&report, super::redact(&details));
-            let result = File::create(base.with_extension("dmp")).and_then(|file| {
-                let info = MINIDUMP_EXCEPTION_INFORMATION {
-                    ThreadId: thread,
-                    ExceptionPointers: exception,
-                    ClientPointers: false.into(),
-                };
-                unsafe {
-                    MiniDumpWriteDump(
-                        GetCurrentProcess(),
-                        GetCurrentProcessId(),
-                        HANDLE(file.as_raw_handle()),
-                        MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules,
-                        Some(&info),
-                        None,
-                        None,
-                    )
-                }
-                .map_err(io::Error::other)?;
-                file.sync_all()
-            });
+            let results = write_dump(&base.with_extension("dmp"), thread, exception);
             if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(report) {
-                let _ = writeln!(file, "Crash dump result: {result:?}");
+                for result in results {
+                    let _ = writeln!(file, "Crash dump result: {result:?}");
+                }
                 let _ = file.sync_all();
             }
             unsafe {
@@ -139,6 +122,50 @@ pub(super) fn install(base: &Path) -> io::Result<()> {
     }
     tracing::info!("Windows native crash capture installed");
     Ok(())
+}
+
+/// Writes the crash dump and returns how each attempt went; only the
+/// last can have succeeded. Windows can refuse while the process is still busy (it
+/// crashed while starting threads or loading modules, say), so this tries
+/// again, and at last asks for less. Stays well within the time
+/// `exception_filter` waits.
+fn write_dump(path: &Path, thread: u32, exception: *mut EXCEPTION_POINTERS) -> Vec<io::Result<()>> {
+    let detailed = MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules;
+    let mut results = Vec::new();
+    for kind in [detailed, detailed, detailed, MiniDumpNormal] {
+        if !results.is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        // Created anew each time: a failed attempt can leave part of a dump.
+        let result = File::create(path).and_then(|file| {
+            let info = MINIDUMP_EXCEPTION_INFORMATION {
+                ThreadId: thread,
+                ExceptionPointers: exception,
+                ClientPointers: false.into(),
+            };
+            // SAFETY: the file and `info` outlive the call, and the crashed
+            // thread keeps the exception alive by waiting for this one.
+            unsafe {
+                MiniDumpWriteDump(
+                    GetCurrentProcess(),
+                    GetCurrentProcessId(),
+                    HANDLE(file.as_raw_handle()),
+                    kind,
+                    Some(&info),
+                    None,
+                    None,
+                )
+            }
+            .map_err(io::Error::other)?;
+            file.sync_all()
+        });
+        let written = result.is_ok();
+        results.push(result);
+        if written {
+            break;
+        }
+    }
+    results
 }
 
 unsafe extern "system" fn exception_filter(exception: *const EXCEPTION_POINTERS) -> i32 {

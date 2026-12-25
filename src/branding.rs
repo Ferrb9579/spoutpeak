@@ -10,10 +10,10 @@ pub fn render_logo(max_edge: u32, square: bool) -> Option<(u32, u32, Vec<u8>)> {
     let mut rgba = pixmap.take();
     // resvg produces premultiplied pixels; native image and icon APIs expect
     // straight alpha. Demultiplying preserves clean edges on bright surfaces.
-    for pixel in rgba.chunks_exact_mut(4) {
-        let alpha = u32::from(pixel[3]);
+    for [colors @ .., alpha] in rgba.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(*alpha);
         if alpha > 0 && alpha < 255 {
-            for channel in &mut pixel[..3] {
+            for channel in colors {
                 *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
             }
         }

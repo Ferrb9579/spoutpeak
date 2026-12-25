@@ -5,6 +5,7 @@
 
 pub mod types;
 
+use crate::error::{Cause, NetworkError};
 use serde::de::DeserializeOwned;
 use types::*;
 use std::sync::OnceLock;
@@ -18,16 +19,44 @@ pub const COMMUNITY_CATALOG: &str = "https://api.strem.io/addonscollection.json"
 /// Addons a new profile starts with.
 pub const DEFAULT_ADDONS: &[&str] = &[CINEMETA, OPENSUBTITLES, WATCHHUB];
 
-pub fn http() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent("Spoutpeak/0.1")
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .expect("HTTP client")
-    })
+/// Why an addon (or the title index) gave nothing.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum AddonError {
+    #[error("request failed: {0}")]
+    Request(#[source] NetworkError),
+    #[error("read failed: {0}")]
+    Read(#[source] NetworkError),
+    #[error("HTTP {0}")]
+    Status(u16),
+    #[error("invalid response: {0}")]
+    Decode(Cause),
+    #[error("not an addon manifest")]
+    NotAManifest,
+    #[error("no installed addon provides details for this item")]
+    NoProvider,
+    #[error("{addon} has no details for this item")]
+    NoDetails { addon: String },
+    /// One named addon's failure, where several were asked.
+    #[error("{addon}: {error}")]
+    Addon { addon: String, #[source] error: Box<AddonError> },
+    #[error("the title index is empty")]
+    NoTitles,
+}
+
+/// The HTTP client everything shares.
+pub fn http() -> Result<&'static reqwest::Client, NetworkError> {
+    static CLIENT: OnceLock<Result<reqwest::Client, NetworkError>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent("Spoutpeak/0.1")
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(30))
+                .build()
+                .map_err(|error| NetworkError::Client(Cause::new(error)))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 /// Accepts addon install links, bare hosts, and HTTP URLs with or without
@@ -55,27 +84,6 @@ pub fn normalize_transport_url(input: &str) -> Option<String> {
         Some(q) => format!("{path}?{q}"),
         None => path,
     })
-}
-
-#[cfg(test)]
-mod transport_url_tests {
-    use super::normalize_transport_url;
-
-    #[test]
-    fn install_links_and_bare_hosts_use_https_without_losing_configuration() {
-        for input in ["addon://example.test/config?token=abc", "example.test/config?token=abc"] {
-            assert_eq!(normalize_transport_url(input).as_deref(),
-                Some("https://example.test/config/manifest.json?token=abc"));
-        }
-    }
-
-    #[test]
-    fn http_transports_and_existing_manifests_are_preserved() {
-        for input in ["http://localhost:8080/manifest.json", "https://example.test/manifest.json?key=abc"] {
-            assert_eq!(normalize_transport_url(input).as_deref(), Some(input));
-        }
-        assert_eq!(normalize_transport_url("  "), None);
-    }
 }
 
 pub fn base_url(transport_url: &str) -> String {
@@ -117,37 +125,26 @@ pub fn resource_url(
     }
 }
 
-pub async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
-    let response = http()
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("request failed: {}", short_error(&e)))?;
+/// The body of a successful answer.
+pub async fn get_bytes(url: &str) -> Result<Vec<u8>, AddonError> {
+    let response =
+        http().map_err(AddonError::Request)?.get(url).send().await.map_err(|e| AddonError::Request(e.into()))?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("HTTP {}", status.as_u16()));
+        return Err(AddonError::Status(status.as_u16()));
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("read failed: {}", short_error(&e)))?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("invalid response: {e}"))
+    let bytes = response.bytes().await.map_err(|e| AddonError::Read(e.into()))?;
+    Ok(bytes.into())
 }
 
-fn short_error(error: &reqwest::Error) -> String {
-    if error.is_timeout() {
-        "timed out".into()
-    } else if error.is_connect() {
-        "could not connect".into()
-    } else {
-        error.to_string()
-    }
+pub async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, AddonError> {
+    serde_json::from_slice(&get_bytes(url).await?).map_err(|e| AddonError::Decode(Cause::new(e)))
 }
 
-pub async fn fetch_manifest(transport_url: &str) -> Result<Descriptor, String> {
+pub async fn fetch_manifest(transport_url: &str) -> Result<Descriptor, AddonError> {
     let manifest: Manifest = get_json(transport_url).await?;
     if manifest.id.is_empty() {
-        return Err("not an addon manifest".into());
+        return Err(AddonError::NotAManifest);
     }
     Ok(Descriptor {
         transport_url: transport_url.to_owned(),
@@ -162,7 +159,7 @@ pub async fn catalog(
     kind: &str,
     id: &str,
     extra: &[(String, String)],
-) -> Result<Vec<Meta>, String> {
+) -> Result<Vec<Meta>, AddonError> {
     let url = resource_url(&addon.transport_url, "catalog", kind, id, extra);
     let response: CatalogResponse = get_json(&url).await?;
     Ok(response
@@ -179,8 +176,8 @@ pub async fn catalog(
 }
 
 /// Asks each capable addon in install order and returns the first meta.
-pub async fn meta(addons: &[Descriptor], kind: &str, id: &str) -> Result<Meta, String> {
-    let mut last_error = "no installed addon provides details for this item".to_owned();
+pub async fn meta(addons: &[Descriptor], kind: &str, id: &str) -> Result<Meta, AddonError> {
+    let mut last_error = AddonError::NoProvider;
     for addon in addons.iter().filter(|a| a.manifest.supports("meta", kind, id)) {
         let url = resource_url(&addon.transport_url, "meta", kind, id, &[]);
         match get_json::<MetaResponse>(&url).await {
@@ -193,14 +190,16 @@ pub async fn meta(addons: &[Descriptor], kind: &str, id: &str) -> Result<Meta, S
                 }
                 return Ok(meta.normalized());
             }
-            Ok(_) => last_error = format!("{} has no details for this item", addon.manifest.name),
-            Err(error) => last_error = format!("{}: {error}", addon.manifest.name),
+            Ok(_) => last_error = AddonError::NoDetails { addon: addon.manifest.name.clone() },
+            Err(error) => {
+                last_error = AddonError::Addon { addon: addon.manifest.name.clone(), error: Box::new(error) };
+            }
         }
     }
     Err(last_error)
 }
 
-pub async fn streams(addon: &Descriptor, kind: &str, video_id: &str) -> Result<Vec<Stream>, String> {
+pub async fn streams(addon: &Descriptor, kind: &str, video_id: &str) -> Result<Vec<Stream>, AddonError> {
     let url = resource_url(&addon.transport_url, "stream", kind, video_id, &[]);
     Ok(get_json::<StreamsResponse>(&url).await?.streams)
 }
@@ -210,13 +209,13 @@ pub async fn subtitles(
     kind: &str,
     video_id: &str,
     extra: &[(String, String)],
-) -> Result<Vec<Subtitle>, String> {
+) -> Result<Vec<Subtitle>, AddonError> {
     let url = resource_url(&addon.transport_url, "subtitles", kind, video_id, extra);
     Ok(get_json::<SubtitlesResponse>(&url).await?.subtitles)
 }
 
 /// The public community addon list shown under "Community addons".
-pub async fn community_addons() -> Result<Vec<Descriptor>, String> {
+pub async fn community_addons() -> Result<Vec<Descriptor>, AddonError> {
     get_json::<Vec<Descriptor>>(COMMUNITY_CATALOG).await
 }
 
@@ -266,4 +265,25 @@ pub fn all_catalogs(addons: &[Descriptor]) -> Vec<CatalogRef> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod transport_url_tests {
+    use super::normalize_transport_url;
+
+    #[test]
+    fn install_links_and_bare_hosts_use_https_without_losing_configuration() {
+        for input in ["addon://example.test/config?token=abc", "example.test/config?token=abc"] {
+            assert_eq!(normalize_transport_url(input).as_deref(),
+                Some("https://example.test/config/manifest.json?token=abc"));
+        }
+    }
+
+    #[test]
+    fn http_transports_and_existing_manifests_are_preserved() {
+        for input in ["http://localhost:8080/manifest.json", "https://example.test/manifest.json?key=abc"] {
+            assert_eq!(normalize_transport_url(input).as_deref(), Some(input));
+        }
+        assert_eq!(normalize_transport_url("  "), None);
+    }
 }

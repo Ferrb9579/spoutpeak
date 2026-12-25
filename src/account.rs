@@ -5,14 +5,18 @@
 //! the profile; the password never touches the disk.
 
 use crate::state::{App, spawn};
+use crate::addons::http;
+use crate::error::NetworkError;
+use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use spoutpeak_protocol::Secret;
+use spoutpeak_protocol::accounts::{LogIn, Me, Refusal, RefusalCode, Session, SignUp, User};
 
 /// The signed-in account, saved in the profile.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Account {
-    pub token: String,
+    pub token: Secret,
     pub id: i64,
     pub email: String,
     pub name: String,
@@ -40,62 +44,76 @@ pub fn transport_is_safe() -> bool {
         })
 }
 
-#[derive(Debug)]
-enum Failure {
-    /// The server answered with a reason to show.
-    Refused { status: u16, message: String },
-    Network(String),
+/// Why signing up or in failed. Shown under the form.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum AccountError {
+    #[error("Enter your email address")]
+    NoEmail,
+    #[error("Enter a name")]
+    NoName,
+    #[error("Use a password of at least {MIN_PASSWORD} characters")]
+    ShortPassword,
+    #[error("Enter your email and password")]
+    NoCredentials,
+    #[error(
+        "The account server isn't using HTTPS, so your password would travel unencrypted. \
+         Accounts stay off until it does."
+    )]
+    Unencrypted,
+    #[error("Could not reach the account server: {0}")]
+    Network(#[from] NetworkError),
+    #[error("This server does not support accounts yet")]
+    Unsupported,
+    /// The server said no, and why.
+    #[error("{}", .0.message)]
+    Refused(Refusal),
+    #[error("The account server answered {0}")]
+    Status(u16),
+    #[error("The account server sent an unexpected answer")]
+    UnexpectedAnswer,
 }
 
-impl Failure {
-    fn message(&self) -> String {
-        match self {
-            Failure::Refused { message, .. } => message.clone(),
-            Failure::Network(error) => format!("Could not reach the account server: {error}"),
-        }
-    }
+const MIN_PASSWORD: usize = 8;
+
+fn url(path: &str) -> String {
+    format!("{}{path}", server_base())
 }
 
-async fn call(path: &str, token: Option<String>, body: Option<Value>) -> Result<Value, Failure> {
-    let url = format!("{}{path}", server_base());
-    let client = crate::addons::http();
-    let mut request = match &body {
-        Some(body) => client.post(&url).json(body),
-        None if path == "/auth/logout" => client.post(&url),
-        None => client.get(&url),
-    };
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
+/// Sends `request`; the answer is only read when it was a success.
+async fn send(request: RequestBuilder) -> Result<Response, AccountError> {
+    let response =
+        request.timeout(std::time::Duration::from_secs(30)).send().await.map_err(NetworkError::from)?;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
     }
-    let response = request
-        .timeout(std::time::Duration::from_secs(30))
-        .send()
-        .await
-        .map_err(|e| Failure::Network(e.to_string()))?;
-    let status = response.status().as_u16();
-    if status == 204 {
-        return Ok(Value::Null);
-    }
-    let value: Value = response.json().await.unwrap_or(Value::Null);
-    if (200..300).contains(&status) {
-        Ok(value)
-    } else {
-        let message = value["message"].as_str().map(str::to_owned).unwrap_or_else(|| match status {
-            404 => "This server does not support accounts yet".to_owned(),
-            _ => format!("The account server answered {status}"),
-        });
-        Err(Failure::Refused { status, message })
-    }
-}
-
-fn account_from(value: &Value) -> Option<Account> {
-    let user = &value["user"];
-    Some(Account {
-        token: value["token"].as_str()?.to_owned(),
-        id: user["id"].as_i64()?,
-        email: user["email"].as_str()?.to_owned(),
-        name: user["name"].as_str()?.to_owned(),
+    Err(match response.json().await {
+        Ok(refusal) => AccountError::Refused(refusal),
+        Err(_) if status == StatusCode::NOT_FOUND => AccountError::Unsupported,
+        Err(_) => AccountError::Status(status.as_u16()),
     })
+}
+
+/// Signs up or in: posts the form and reads the new session.
+async fn open_session(path: &str, form: impl Serialize) -> Result<Session, AccountError> {
+    let response = send(http()?.post(url(path)).json(&form)).await?;
+    response.json().await.map_err(|_| AccountError::UnexpectedAnswer)
+}
+
+async fn close_session(token: Secret) -> Result<(), AccountError> {
+    send(http()?.post(url("/auth/logout")).bearer_auth(token.expose())).await?;
+    Ok(())
+}
+
+async fn who_am_i(token: Secret) -> Result<User, AccountError> {
+    let response = send(http()?.get(url("/auth/me")).bearer_auth(token.expose())).await?;
+    response.json().await.map(|me: Me| me.user).map_err(|_| AccountError::UnexpectedAnswer)
+}
+
+impl From<Session> for Account {
+    fn from(Session { token, user }: Session) -> Self {
+        Self { token, id: user.id, email: user.email, name: user.name }
+    }
 }
 
 /// Which form the Account page shows while signed out.
@@ -112,7 +130,7 @@ pub struct AuthState {
     pub mode: AuthMode,
     pub busy: bool,
     /// Why the last attempt failed.
-    pub error: Option<String>,
+    pub error: Option<AccountError>,
 }
 
 impl App {
@@ -129,13 +147,7 @@ impl App {
             return false;
         }
         if !transport_is_safe() {
-            self.auth.write(|a| {
-                a.error = Some(
-                    "The account server isn't using HTTPS, so your password would travel unencrypted. \
-                     Accounts stay off until it does."
-                        .into(),
-                )
-            });
+            self.auth.write(|a| a.error = Some(AccountError::Unencrypted));
             return false;
         }
         self.auth.write(|a| {
@@ -145,9 +157,9 @@ impl App {
         true
     }
 
-    fn auth_finished(&self, result: Result<Value, Failure>, welcome: &str) {
-        match result.map(|value| account_from(&value)) {
-            Ok(Some(account)) => {
+    fn auth_finished(&self, result: Result<Session, AccountError>, welcome: &str) {
+        match result.map(Account::from) {
+            Ok(account) => {
                 let name = account.name.clone();
                 self.profile.write(|p| p.account = Some(account));
                 self.save_profile();
@@ -158,13 +170,9 @@ impl App {
                 });
                 self.notify(format!("{welcome}, {name}"));
             }
-            Ok(None) => self.auth.write(|a| {
+            Err(error) => self.auth.write(|a| {
                 a.busy = false;
-                a.error = Some("The account server sent an unexpected answer".into());
-            }),
-            Err(failure) => self.auth.write(|a| {
-                a.busy = false;
-                a.error = Some(failure.message());
+                a.error = Some(error);
             }),
         }
     }
@@ -174,23 +182,23 @@ impl App {
         let name = self.controllers.account_name.text().trim().to_owned();
         let password = self.controllers.account_password.text();
         let problem = if email.is_empty() || !email.contains('@') {
-            Some("Enter your email address")
+            Some(AccountError::NoEmail)
         } else if name.is_empty() {
-            Some("Enter a name")
-        } else if password.chars().count() < 8 {
-            Some("Use a password of at least 8 characters")
+            Some(AccountError::NoName)
+        } else if password.chars().count() < MIN_PASSWORD {
+            Some(AccountError::ShortPassword)
         } else {
             None
         };
         if let Some(problem) = problem {
-            self.auth.write(|a| a.error = Some(problem.into()));
+            self.auth.write(|a| a.error = Some(problem));
             return;
         }
         if !self.auth_begin() {
             return;
         }
-        let body = json!({ "email": email, "name": name, "password": password });
-        spawn(call("/auth/signup", None, Some(body)), |app, result| {
+        let form = SignUp { email, name, password: Secret::new(password) };
+        spawn(open_session("/auth/signup", form), |app, result| {
             app.auth_finished(result, "Welcome")
         });
     }
@@ -199,14 +207,14 @@ impl App {
         let email = self.controllers.account_email.text().trim().to_owned();
         let password = self.controllers.account_password.text();
         if email.is_empty() || password.is_empty() {
-            self.auth.write(|a| a.error = Some("Enter your email and password".into()));
+            self.auth.write(|a| a.error = Some(AccountError::NoCredentials));
             return;
         }
         if !self.auth_begin() {
             return;
         }
-        let body = json!({ "email": email, "password": password });
-        spawn(call("/auth/login", None, Some(body)), |app, result| {
+        let form = LogIn { email, password: Secret::new(password) };
+        spawn(open_session("/auth/login", form), |app, result| {
             app.auth_finished(result, "Welcome back")
         });
     }
@@ -219,18 +227,15 @@ impl App {
         self.save_profile();
         self.notify("Signed out");
         // Best effort: the token is gone from this computer either way.
-        spawn(call("/auth/logout", Some(account.token), None), |_, _| {});
+        spawn(close_session(account.token), |_, _| {});
     }
 
     /// At startup: checks the saved session still works and picks up a
     /// renamed account. Network trouble keeps the session as it is.
     pub fn refresh_account(&self) {
         let Some(account) = self.account() else { return };
-        spawn(call("/auth/me", Some(account.token.clone()), None), move |app, result| match result {
-            Ok(value) => {
-                let user = &value["user"];
-                let name = user["name"].as_str().unwrap_or(&account.name).to_owned();
-                let email = user["email"].as_str().unwrap_or(&account.email).to_owned();
+        spawn(who_am_i(account.token.clone()), move |app, result| match result {
+            Ok(User { name, email, .. }) => {
                 if name != account.name || email != account.email {
                     app.profile.write(|p| {
                         if let Some(saved) = p.account.as_mut() {
@@ -241,7 +246,7 @@ impl App {
                     app.save_profile();
                 }
             }
-            Err(Failure::Refused { status: 401, .. }) => {
+            Err(AccountError::Refused(Refusal { error: RefusalCode::Session, .. })) => {
                 app.profile.write(|p| p.account = None);
                 app.save_profile();
                 app.notify("Your session ended. Sign in again.");
@@ -261,25 +266,37 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn reads_the_server_answer() {
-        let value = json!({ "token": "t", "user": { "id": 7, "email": "a@b.co", "name": "Ann" } });
-        let account = account_from(&value).unwrap();
-        assert_eq!((account.id, account.name.as_str(), account.token.as_str()), (7, "Ann", "t"));
-        assert!(account_from(&json!({ "user": {} })).is_none());
+        let session: Session = serde_json::from_value(
+            json!({ "token": "t", "user": { "id": 7, "email": "a@b.co", "name": "Ann" } }),
+        )
+        .unwrap();
+        let account = Account::from(session);
+        assert_eq!((account.id, account.name.as_str(), account.token.expose()), (7, "Ann", "t"));
+        assert!(serde_json::from_value::<Session>(json!({ "user": {} })).is_err());
+    }
+
+    #[test]
+    fn errors_say_what_the_server_said() {
+        let refusal: Refusal =
+            serde_json::from_value(json!({ "error": "taken", "message": "Already there" })).unwrap();
+        assert_eq!(AccountError::Refused(refusal).to_string(), "Already there");
+        assert_eq!(AccountError::ShortPassword.to_string(), "Use a password of at least 8 characters");
     }
 
     #[test]
     fn profile_without_an_account_still_loads() {
         let profile: crate::store::Profile = serde_json::from_str("{}").unwrap();
         assert!(profile.account.is_none());
-        let saved = serde_json::to_string(&crate::store::Profile {
-            account: Some(Account { token: "x".into(), id: 1, email: "a@b.co".into(), name: "A".into() }),
-            ..Default::default()
-        })
-        .unwrap();
-        let back: crate::store::Profile = serde_json::from_str(&saved).unwrap();
-        assert_eq!(back.account.unwrap().name, "A");
+        // As earlier versions saved it.
+        let saved = r#"{ "account": { "token": "x", "id": 1, "email": "a@b.co", "name": "A" } }"#;
+        let profile: crate::store::Profile = serde_json::from_str(saved).unwrap();
+        assert_eq!(profile.account.as_ref().unwrap().token.expose(), "x");
+        let again: crate::store::Profile =
+            serde_json::from_str(&serde_json::to_string(&profile).unwrap()).unwrap();
+        assert_eq!(again.account, profile.account);
     }
 }

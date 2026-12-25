@@ -9,6 +9,7 @@
 //! capture side sums both taps into the reference, 10 ms at a time. The
 //! taps only fill while a voice session runs.
 
+use crate::util::Hold;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -112,7 +113,7 @@ impl Tap {
         if !ACTIVE.load(Ordering::Relaxed) {
             return;
         }
-        let mut queue = self.queue.lock().unwrap();
+        let mut queue = self.queue.hold();
         queue.extend(samples);
         let excess = queue.len().saturating_sub(MAX_BACKLOG);
         queue.drain(..excess);
@@ -120,7 +121,7 @@ impl Tap {
 
     /// Adds the next `BLOCK` samples into `out` (silence where it ran dry).
     fn take_into(&self, out: &mut [f32]) {
-        let mut queue = self.queue.lock().unwrap();
+        let mut queue = self.queue.hold();
         for slot in out.iter_mut() {
             match queue.pop_front() {
                 Some(sample) => *slot += sample,
@@ -130,7 +131,7 @@ impl Tap {
     }
 
     fn clear(&self) {
-        self.queue.lock().unwrap().clear();
+        self.queue.hold().clear();
     }
 }
 
@@ -204,8 +205,8 @@ impl Drop for TapsOn {
 pub struct Processor {
     apm: sonora::AudioProcessing,
     settings: VoiceSettings,
-    reference: Vec<f32>,
-    scratch: Vec<f32>,
+    reference: Box<[f32; BLOCK]>,
+    scratch: Box<[f32; BLOCK]>,
 }
 
 impl Processor {
@@ -217,7 +218,7 @@ impl Processor {
             .render_config(stream)
             .build();
         let _ = apm.set_stream_delay_ms(DELAY_HINT_MS);
-        Self { apm, settings, reference: vec![0.0; BLOCK], scratch: vec![0.0; BLOCK] }
+        Self { apm, settings, reference: Box::new([0.0; BLOCK]), scratch: Box::new([0.0; BLOCK]) }
     }
 
     /// New preferences take effect from the next block.
@@ -230,21 +231,20 @@ impl Processor {
 
     /// Cleans one block in place. The reference is what the speakers played
     /// meanwhile (film plus other voices).
-    pub fn process(&mut self, block: &mut [f32]) {
-        debug_assert_eq!(block.len(), BLOCK);
+    pub fn process(&mut self, block: &mut [f32; BLOCK]) {
         if self.settings.echo_cancellation {
             self.reference.iter_mut().for_each(|s| *s = 0.0);
-            FILM.take_into(&mut self.reference);
-            VOICES.take_into(&mut self.reference);
-            for sample in &mut self.reference {
+            FILM.take_into(self.reference.as_mut_slice());
+            VOICES.take_into(self.reference.as_mut_slice());
+            for sample in self.reference.iter_mut() {
                 *sample = sample.clamp(-1.0, 1.0);
             }
             let _ = self.apm.set_stream_delay_ms(DELAY_HINT_MS);
-            let _ = self.apm.process_render_f32(&[&self.reference], &mut [&mut self.scratch]);
+            let _ = self.apm.process_render_f32(&[self.reference.as_slice()], &mut [self.scratch.as_mut_slice()]);
         }
-        self.scratch.copy_from_slice(block);
-        if self.apm.process_capture_f32(&[&self.scratch], &mut [block]).is_err() {
-            block.copy_from_slice(&self.scratch);
+        *self.scratch = *block;
+        if self.apm.process_capture_f32(&[self.scratch.as_slice()], &mut [block.as_mut_slice()]).is_err() {
+            *block = *self.scratch;
         }
     }
 }
@@ -287,7 +287,7 @@ mod tests {
         let mut last = 0.0;
         // Two seconds of hiss: the suppressor learns it, then removes it.
         for _ in 0..200 {
-            let mut block: Vec<f32> = (0..BLOCK).map(|_| noise(&mut seed) * 0.05).collect();
+            let mut block: [f32; BLOCK] = std::array::from_fn(|_| noise(&mut seed) * 0.05);
             processor.process(&mut block);
             last = rms(&block);
         }
@@ -318,7 +318,7 @@ mod tests {
                 film_writer.sample(s);
             }
             air.extend(film.iter().map(|s| s * 0.5));
-            let mut mic: Vec<f32> = air.drain(..BLOCK).collect();
+            let mut mic: [f32; BLOCK] = std::array::from_fn(|_| air.pop_front().unwrap());
             if round >= 500 {
                 before += rms(&mic);
             }

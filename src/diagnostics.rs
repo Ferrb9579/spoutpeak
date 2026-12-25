@@ -79,7 +79,7 @@ pub fn init() -> Option<Session> {
             FileLog::new(path, MAX_LOG_BYTES).ok().map(|log| (dir, log))
         })
         .or_else(|| {
-            eprintln!("Spoutpeak could not create its diagnostic logs");
+            let _ = writeln!(io::stderr(), "Spoutpeak could not create its diagnostic logs");
             None
         })?;
     let base = log.path.with_extension("");
@@ -190,21 +190,24 @@ fn install_panic_hook(path: PathBuf) {
             let _ = file.write_all(report.as_bytes());
             let _ = file.sync_data();
         }
-        eprintln!("{report}");
+        // Not `eprintln!`: a panic in here would abort the app.
+        let _ = writeln!(io::stderr(), "{report}");
     }));
 }
 
 pub(super) fn redact(input: &str) -> String {
-    static URLS: OnceLock<Regex> = OnceLock::new();
-    static SECRETS: OnceLock<Regex> = OnceLock::new();
-    let urls = URLS.get_or_init(|| {
-        Regex::new(r#"(?i)\b(?:https?|wss?|socks5h?)://[^\s"'<>]+|magnet:\?[^\s"'<>]+"#).unwrap()
+    static PATTERNS: OnceLock<Result<(Regex, Regex), regex::Error>> = OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        let urls = Regex::new(r#"(?i)\b(?:https?|wss?|socks5h?)://[^\s"'<>]+|magnet:\?[^\s"'<>]+"#)?;
+        let secrets = Regex::new(
+            r#"(?i)\b(authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|token|access[_-]?token|refresh[_-]?token|password|secret)(["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\r\n,;]+)"#,
+        )?;
+        Ok((urls, secrets))
     });
-    let secrets = SECRETS.get_or_init(|| Regex::new(
-        r#"(?i)\b(authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|token|access[_-]?token|refresh[_-]?token|password|secret)(["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\r\n,;]+)"#
-    ).unwrap());
+    // Rather nothing in the log than someone's keys.
+    let Ok((urls, secrets)) = patterns else { return "[withheld: could not redact]".to_owned() };
     let text = urls.replace_all(input, |captures: &regex::Captures<'_>| {
-        let url = &captures[0];
+        let url = captures.get(0).map_or("", |m| m.as_str());
         let Some((scheme, rest)) = url.split_once("://") else {
             return "magnet:[redacted]".to_owned();
         };
@@ -289,8 +292,7 @@ impl Write for RecordWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         // Bound a single event even if a dependency logs a huge response.
         let remaining = (64 * 1024usize).saturating_sub(self.bytes.len());
-        self.bytes
-            .extend_from_slice(&bytes[..remaining.min(bytes.len())]);
+        self.bytes.extend(bytes.iter().take(remaining));
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -311,8 +313,7 @@ impl Drop for RecordWriter {
 
 fn diagnostic_file(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name.starts_with("session-")
-        && name[8..].chars().take(8).all(|c| c.is_ascii_digit())
+    name.strip_prefix("session-").is_some_and(|rest| rest.chars().take(8).all(|c| c.is_ascii_digit()))
         && [
             ".log",
             ".panic.txt",
@@ -370,17 +371,30 @@ fn cleanup(dir: &Path, current: &Path, keep: usize) {
     }
 }
 
-pub fn export_report() -> io::Result<PathBuf> {
+/// Why no diagnostic report could be made.
+#[derive(Debug, thiserror::Error)]
+pub enum ReportError {
+    #[error("No diagnostic logs were found")]
+    NoLogs,
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("could not write the ZIP: {0}")]
+    Zip(#[from] zip::result::ZipError),
+    #[error("the task stopped unexpectedly: {0}")]
+    Task(#[from] tokio::task::JoinError),
+}
+
+pub fn export_report() -> Result<PathBuf, ReportError> {
     let output = dirs::download_dir()
         .filter(|path| path.is_dir())
         .unwrap_or_else(directory);
     export_to(&directory(), &output)
 }
 
-fn export_to(dir: &Path, output: &Path) -> io::Result<PathBuf> {
+fn export_to(dir: &Path, output: &Path) -> Result<PathBuf, ReportError> {
     fs::read_dir(dir)?;
     if files(dir).is_empty() {
-        return Err(io::Error::other("No diagnostic logs were found"));
+        return Err(ReportError::NoLogs);
     }
     fs::create_dir_all(output)?;
     let path = output.join(format!(
@@ -405,15 +419,12 @@ fn export_to(dir: &Path, output: &Path) -> io::Result<PathBuf> {
             if file.extension().is_some_and(|ext| ext == "dmp") {
                 continue;
             }
-            let text = match fs::read(&file) {
-                Ok(text) => text,
-                Err(_) => continue,
-            };
-            zip.start_file(file.file_name().unwrap().to_string_lossy(), options)?;
+            let (Ok(text), Some(name)) = (fs::read(&file), file.file_name()) else { continue };
+            zip.start_file(name.to_string_lossy(), options)?;
             zip.write_all(redact(&String::from_utf8_lossy(&text)).as_bytes())?;
         }
         zip.finish()?.sync_all()?;
-        Ok::<_, io::Error>(())
+        Ok::<_, ReportError>(())
     })();
     if let Err(error) = result {
         let _ = fs::remove_file(&path);
@@ -493,7 +504,7 @@ pub fn capture_stderr(stderr: std::process::ChildStderr, component: &'static str
                 let end = bytes.iter().position(|byte| *byte == b'\n');
                 let take = end.map_or(bytes.len(), |i| i + 1);
                 let keep = take.min(8192usize.saturating_sub(line.len()));
-                line.extend_from_slice(&bytes[..keep]);
+                line.extend(bytes.iter().take(keep));
                 reader.consume(take);
                 if end.is_some() {
                     helper_line(component, generation, String::from_utf8_lossy(&line).trim());

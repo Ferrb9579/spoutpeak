@@ -7,19 +7,23 @@
 //! frames are presented when the clock reaches them and dropped when late.
 //! Pausing simply stops reading the pipes, which blocks ffmpeg.
 
+use super::probe::{Probe, StreamKind};
 use super::subtitles::{Cue, parse_block};
-use crate::util::hide_console;
+use crate::error::Cause;
+use crate::util::{Hold, background, hide_console, thread};
 use incular::prelude::ImageHandle;
-use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
+use std::num::NonZero;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const SAMPLE_RATE: u32 = 48_000;
+const DEVICE_RATE: rodio::SampleRate = NonZero::new(SAMPLE_RATE).unwrap();
+const STEREO: rodio::ChannelCount = NonZero::new(2).unwrap();
 /// Interleaved stereo samples buffered ahead of the sound card (~0.5 s).
 const AUDIO_QUEUE_TARGET: usize = SAMPLE_RATE as usize;
 
@@ -73,6 +77,31 @@ impl MediaInfo {
     }
 }
 
+/// Why playback failed. Shown in the player.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum PlaybackError {
+    #[error("ffmpeg is missing from the Spoutpeak folder. Reinstall Spoutpeak or choose an external player in Settings.")]
+    MissingFfmpeg,
+    /// The system has no thread to give.
+    #[error("could not start the player: {0}")]
+    Thread(Cause),
+    #[error("could not run ffprobe: {0}")]
+    Probe(Cause),
+    #[error("could not run ffmpeg: {0}")]
+    Decoder(Cause),
+    /// ffprobe found nothing to play and didn't say why.
+    #[error("This stream could not be opened.")]
+    Unreadable,
+    #[error("This stream could not be opened: {reason}")]
+    Rejected { reason: String },
+    #[error("The audio stream could not be decoded.")]
+    Audio,
+    #[error("The stream stopped unexpectedly.")]
+    Stopped,
+    #[error("Playback failed: {reason}")]
+    Failed { reason: String },
+}
+
 pub enum Event {
     Info(MediaInfo),
     /// A new frame is waiting in [`Engine::take_frame`].
@@ -84,7 +113,7 @@ pub enum Event {
     /// `done` once it reached the end.
     SubtitleProgress { revision: u64, until: f64, done: bool },
     Ended { generation: u64 },
-    Error { generation: u64, message: String },
+    Error { generation: u64, error: PlaybackError },
 }
 
 #[derive(Clone, Debug)]
@@ -216,16 +245,15 @@ impl Engine {
             hardware_decoding = request.hardware_decoding, "Opening media");
         let inner = Arc::new(Inner::new(request, emit));
         let worker = inner.clone();
-        std::thread::Builder::new()
-            .name("player-open".into())
-            .spawn(move || worker.open())
-            .expect("player thread");
+        if let Err(error) = thread("player-open", move || worker.open()) {
+            inner.emit(Event::Error { generation: 0, error: PlaybackError::Thread(Cause::new(error)) });
+        }
         Self { inner }
     }
 
     pub fn take_frame(&self) -> Option<ImageHandle> {
         self.inner.frame_pending.store(false, Ordering::Release);
-        self.inner.frame.lock().unwrap().take()
+        self.inner.frame.hold().take()
     }
 
     pub fn position(&self) -> f64 {
@@ -234,10 +262,10 @@ impl Engine {
 
     pub(crate) fn audio_sample(&self, position: f64) -> Option<crate::ai::AudioSample> {
         let (audio_track, delay) = {
-            let config = self.inner.config.lock().unwrap();
+            let config = self.inner.config.hold();
             (config.audio_track, config.audio_delay)
         };
-        let info = self.inner.info.lock().unwrap();
+        let info = self.inner.info.hold();
         let track = info.as_ref()?.audio.get(audio_track)?;
         Some(crate::ai::AudioSample {
             url: self.inner.request.url.clone(), headers: self.inner.request.headers.clone(),
@@ -251,14 +279,14 @@ impl Engine {
     }
 
     fn restart_position(&self) -> f64 {
-        self.inner.pending_seek.lock().unwrap().map_or_else(|| self.position(), |(_, position)| position)
+        self.inner.pending_seek.hold().map_or_else(|| self.position(), |(_, position)| position)
     }
 
     /// Moves playback `seconds` forward (or back, when negative) gradually:
     /// with sound, by running a few percent fast or slow until caught up;
     /// without, at once. Replaces any correction still under way.
     pub fn nudge(&self, seconds: f64) {
-        let mut clock = self.inner.clock.lock().unwrap();
+        let mut clock = self.inner.clock.hold();
         if clock.audio {
             let frames = seconds / clock.speed.max(0.1) * SAMPLE_RATE as f64;
             self.inner.trim_frames.store(frames.round() as i64, Ordering::Release);
@@ -288,18 +316,18 @@ impl Engine {
     }
 
     pub fn set_speed(&self, speed: f64) {
-        self.inner.config.lock().unwrap().speed = speed;
+        self.inner.config.hold().speed = speed;
         self.seek(self.restart_position());
     }
 
     pub fn set_audio_track(&self, index: usize) {
-        self.inner.config.lock().unwrap().audio_track = index;
+        self.inner.config.hold().audio_track = index;
         self.seek(self.restart_position());
     }
 
     /// Shifts the sound against the picture; restarts decoding in place.
     pub fn set_audio_delay(&self, seconds: f64) {
-        self.inner.config.lock().unwrap().audio_delay = seconds;
+        self.inner.config.hold().audio_delay = seconds;
         if !self.inner.is_live() {
             self.seek(self.restart_position());
         }
@@ -309,7 +337,7 @@ impl Engine {
     pub fn set_subtitle_track(&self, index: Option<usize>, revision: u64) {
         tracing::info!(?index, revision, "Selecting subtitle track");
         let fast = {
-            let mut config = self.inner.config.lock().unwrap();
+            let mut config = self.inner.config.hold();
             config.subtitle_track = index;
             config.subtitle_revision = revision;
             config.fast_subtitles
@@ -320,7 +348,7 @@ impl Engine {
 
     pub fn set_subtitle_loading(&self, fast: bool) {
         let selected = {
-            let mut config = self.inner.config.lock().unwrap();
+            let mut config = self.inner.config.hold();
             if config.fast_subtitles == fast { return; }
             config.fast_subtitles = fast;
             config.subtitle_track.is_some()
@@ -342,7 +370,7 @@ impl Engine {
         self.inner.generation.fetch_add(1, Ordering::AcqRel);
         self.inner.sub_pass.fetch_add(1, Ordering::AcqRel);
         self.inner.kill_children();
-        if let Some(mut child) = self.inner.sub_child.lock().unwrap().take() {
+        if let Some(mut child) = self.inner.sub_child.hold().take() {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -402,8 +430,8 @@ impl Inner {
     }
 
     fn emit(&self, event: Event) {
-        if let Event::Error { generation, message } = &event {
-            tracing::error!(generation, %message, "Playback failed");
+        if let Event::Error { generation, error } = &event {
+            tracing::error!(generation, %error, "Playback failed");
         }
         if self.alive.load(Ordering::Acquire) {
             (self.emit)(event);
@@ -411,7 +439,7 @@ impl Inner {
     }
 
     fn is_live(&self) -> bool {
-        self.info.lock().unwrap().as_ref().is_some_and(|i| i.live)
+        self.info.hold().as_ref().is_some_and(|i| i.live)
     }
 
     fn current(&self, generation: u64) -> bool {
@@ -419,7 +447,7 @@ impl Inner {
     }
 
     fn now(&self) -> f64 {
-        let clock = self.clock.lock().unwrap();
+        let clock = self.clock.hold();
         self.clock_position(&clock)
     }
 
@@ -437,7 +465,7 @@ impl Inner {
     }
 
     fn set_paused(&self, paused: bool) -> bool {
-        let mut clock = self.clock.lock().unwrap();
+        let mut clock = self.clock.hold();
         let was_paused = self.paused.load(Ordering::Acquire);
         if was_paused == paused {
             return was_paused;
@@ -452,7 +480,7 @@ impl Inner {
 
     /// Marks the first frame ready and starts the wall clock.
     fn start_clock(&self, generation: u64) {
-        let mut clock = self.clock.lock().unwrap();
+        let mut clock = self.clock.hold();
         if !self.current(generation) {
             return;
         }
@@ -462,7 +490,7 @@ impl Inner {
 
     /// Audio ran out before the picture did: keep time by wall clock.
     fn fall_back_to_wall_clock(&self, generation: u64) {
-        let mut clock = self.clock.lock().unwrap();
+        let mut clock = self.clock.hold();
         if !self.current(generation) {
             return;
         }
@@ -473,7 +501,7 @@ impl Inner {
     }
 
     fn kill_children(&self) {
-        let mut children: Vec<Child> = self.children.lock().unwrap().drain(..).collect();
+        let mut children: Vec<Child> = self.children.hold().drain(..).collect();
         // Shutdown can run during thread-local destruction on Windows, when
         // spawning a reaper thread is forbidden. Kill all pipes first, then
         // reap their processes here; Drop must never start another thread.
@@ -484,7 +512,7 @@ impl Inner {
     /// Register under the same lock used to drain children. An obsolete
     /// worker owns only its new child; it must never kill newer decoders.
     fn register_child(&self, generation: u64, mut child: Child) -> bool {
-        let mut children = self.children.lock().unwrap();
+        let mut children = self.children.hold();
         if self.current(generation) {
             tracing::debug!(generation, pid = child.id(), "Registered media helper");
             if let Some(stderr) = child.stderr.take() {
@@ -504,19 +532,21 @@ impl Inner {
         // Opening will apply the latest config after probing. Invalidate a
         // decoder only once media info exists; otherwise an initial speed
         // setting would cancel the probe and the first playback generation.
-        if self.info.lock().unwrap().is_none() {
+        if self.info.hold().is_none() {
             return;
         }
         // Assign the generation before spawning so request order wins over
         // thread scheduling. Waiting restarts skip work once superseded.
         let generation = {
-            let mut pending = self.pending_seek.lock().unwrap();
+            let mut pending = self.pending_seek.hold();
             let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
             *pending = Some((generation, position));
             generation
         };
         let inner = self.clone();
-        std::thread::spawn(move || inner.restart(generation, position));
+        if let Err(error) = thread("player-restart", move || inner.restart(generation, position)) {
+            self.emit(Event::Error { generation, error: PlaybackError::Thread(Cause::new(error)) });
+        }
     }
 
     fn input_args(&self, command: &mut Command) {
@@ -568,9 +598,7 @@ impl Inner {
 
     fn open(self: Arc<Self>) {
         let Some((_, ffprobe)) = tools() else {
-            self.emit(Event::Error { generation: 0, message:
-                "ffmpeg is missing from the Spoutpeak folder. Reinstall Spoutpeak or choose an external player in Settings.".into()
-            });
+            self.emit(Event::Error { generation: 0, error: PlaybackError::MissingFfmpeg });
             return;
         };
         self.clone().start_audio_output();
@@ -602,7 +630,7 @@ impl Inner {
                 (json, errors)
             }
             Err(error) => {
-                self.emit(Event::Error { generation: 0, message: format!("could not run ffprobe: {error}") });
+                self.emit(Event::Error { generation: 0, error: PlaybackError::Probe(Cause::new(error)) });
                 return;
             }
         };
@@ -610,13 +638,16 @@ impl Inner {
             return;
         }
         let remote = self.request.url.starts_with("http://") || self.request.url.starts_with("https://");
-        let Some(info) = parse_probe(&output.0, self.request.max_height, remote) else {
+        let info = Probe::from_json(&output.0)
+            .ok()
+            .and_then(|probe| media_info(&probe, self.request.max_height, remote));
+        let Some(info) = info else {
             tracing::warn!(message = %output.1, "FFprobe could not read media");
             let reason = output.1.lines().last().unwrap_or("").trim().to_owned();
-            self.emit(Event::Error { generation: 0, message: if reason.is_empty() {
-                "This stream could not be opened.".into()
+            self.emit(Event::Error { generation: 0, error: if reason.is_empty() {
+                PlaybackError::Unreadable
             } else {
-                format!("This stream could not be opened: {reason}")
+                PlaybackError::Rejected { reason }
             }});
             return;
         };
@@ -626,10 +657,10 @@ impl Inner {
             "Media probe completed");
         {
             let preferred = &self.request.preferred_audio;
-            let mut config = self.config.lock().unwrap();
+            let mut config = self.config.hold();
             config.audio_track = info.preferred_audio_index(preferred);
         }
-        *self.info.lock().unwrap() = Some(info.clone());
+        *self.info.hold() = Some(info.clone());
         self.emit(Event::Info(info));
         self.clone().start_ticker();
         let start = self.request.start;
@@ -705,19 +736,19 @@ impl Inner {
     /// speed changes, and reconnects.
     fn restart(self: Arc<Self>, generation: u64, position: f64) {
         tracing::info!(generation, position, hardware_decoding = self.request.hardware_decoding, "Restarting decoders");
-        let _restart = self.restart_lock.lock().unwrap();
+        let _restart = self.restart_lock.hold();
         let Some((ffmpeg, _)) = tools() else { return };
-        let Some(info) = self.info.lock().unwrap().clone() else {
+        let Some(info) = self.info.hold().clone() else {
             return;
         };
         if !self.current(generation) {
             return;
         }
         self.kill_children();
-        self.audio_queue.lock().unwrap().clear();
-        *self.last_restart.lock().unwrap() = Instant::now();
-        self.last_error.lock().unwrap().clear();
-        let config = self.config.lock().unwrap().clone();
+        self.audio_queue.hold().clear();
+        *self.last_restart.hold() = Instant::now();
+        self.last_error.hold().clear();
+        let config = self.config.hold().clone();
         let limit = if info.duration > 1.0 {
             info.duration - 0.5
         } else {
@@ -725,11 +756,11 @@ impl Inner {
         };
         let live = info.live;
         let position = if live { 0.0 } else { position.clamp(0.0, limit) };
-        *self.live_video_start.lock().unwrap() = None;
-        *self.live_audio_start.lock().unwrap() = None;
+        *self.live_video_start.hold() = None;
+        *self.live_audio_start.hold() = None;
         let use_audio = self.audio_device.load(Ordering::Acquire) && !info.audio.is_empty();
         {
-            let mut clock = self.clock.lock().unwrap();
+            let mut clock = self.clock.hold();
             self.consumed_frames.store(0, Ordering::Release);
             self.trim_frames.store(0, Ordering::Release);
             self.started.store(!info.has_video, Ordering::Release);
@@ -742,7 +773,7 @@ impl Inner {
             };
         }
         {
-            let mut pending = self.pending_seek.lock().unwrap();
+            let mut pending = self.pending_seek.hold();
             if pending.as_ref().is_some_and(|(request, _)| *request == generation) {
                 pending.take();
             }
@@ -786,13 +817,13 @@ impl Inner {
                     }
                     if let Some(stderr) = stderr {
                         let inner = self.clone();
-                        std::thread::spawn(move || {
+                        background("player-video-stderr", move || {
                             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                                 crate::diagnostics::helper_line("video", generation, &line);
                                 if live {
                                     inner.note_live_start(generation, &line, true);
                                 } else if !line.trim().is_empty() {
-                                    let mut last_error = inner.last_error.lock().unwrap();
+                                    let mut last_error = inner.last_error.hold();
                                     if inner.current(generation) { *last_error = line; }
                                 }
                             }
@@ -800,13 +831,17 @@ impl Inner {
                     }
                     if let Some(stdout) = stdout {
                         let inner = self.clone();
-                        std::thread::spawn(move || {
+                        let decoding = thread("player-video", move || {
                             inner.video_loop(generation, stdout, width, height, fps, position)
                         });
+                        if let Err(error) = decoding {
+                            self.emit(Event::Error { generation, error: PlaybackError::Thread(Cause::new(error)) });
+                            return;
+                        }
                     }
                 }
                 Err(error) => {
-                    self.emit(Event::Error { generation, message: format!("could not run ffmpeg: {error}") });
+                    self.emit(Event::Error { generation, error: PlaybackError::Decoder(Cause::new(error)) });
                     return;
                 }
             }
@@ -846,7 +881,7 @@ impl Inner {
                     let stdout = child.stdout.take();
                     if let Some(stderr) = child.stderr.take() {
                         let inner = self.clone();
-                        std::thread::spawn(move || {
+                        background("player-audio-stderr", move || {
                             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                                 crate::diagnostics::helper_line("audio", generation, &line);
                                 inner.note_live_start(generation, &line, false);
@@ -861,9 +896,13 @@ impl Inner {
                         let has_video = info.has_video;
                         // Silence is in output time, so it scales with the tempo.
                         let frames = (lead_silence / config.speed * SAMPLE_RATE as f64) as usize;
-                        std::thread::spawn(move || {
+                        let decoding = thread("player-audio", move || {
                             inner.audio_loop(generation, stdout, has_video, frames)
                         });
+                        if let Err(error) = decoding {
+                            tracing::error!(generation, %error, "Could not start the audio thread");
+                            self.audio_unavailable(generation, has_video);
+                        }
                     }
                 }
                 Err(error) => {
@@ -901,7 +940,7 @@ impl Inner {
             // Start once the picture is up, so the first frames get every
             // peer.
             let inner = self.clone();
-            std::thread::spawn(move || {
+            background("player-subtitles", move || {
                 let waited = Instant::now();
                 while inner.current(generation)
                     && !inner.started.load(Ordering::Acquire)
@@ -941,7 +980,7 @@ impl Inner {
             return;
         };
         let slot = if video { &self.live_video_start } else { &self.live_audio_start };
-        let mut slot = slot.lock().unwrap();
+        let mut slot = slot.hold();
         if self.current(generation) && slot.is_none() {
             *slot = Some(seconds);
         }
@@ -952,8 +991,8 @@ impl Inner {
     fn live_offset(&self, generation: u64) -> f64 {
         let waited = Instant::now();
         while self.current(generation) && waited.elapsed() < Duration::from_secs(4) {
-            let video = *self.live_video_start.lock().unwrap();
-            let audio = *self.live_audio_start.lock().unwrap();
+            let video = *self.live_video_start.hold();
+            let audio = *self.live_audio_start.hold();
             if let (Some(video), Some(audio)) = (video, audio) {
                 let offset = video - audio;
                 return if offset.abs() < 30.0 { offset } else { 0.0 };
@@ -967,7 +1006,7 @@ impl Inner {
         let Ok(handle) = ImageHandle::from_rgba8(width, height, Arc::<[u8]>::from(pixels)) else {
             return;
         };
-        let mut frame = self.frame.lock().unwrap();
+        let mut frame = self.frame.hold();
         if !self.current(generation) {
             return;
         }
@@ -990,7 +1029,7 @@ impl Inner {
         let mut buffer = vec![0u8; width as usize * height as usize * 4];
         let mut index: u64 = 0;
         let live = self.is_live();
-        let uses_audio = self.clock.lock().unwrap().audio;
+        let uses_audio = self.clock.hold().audio;
         let mut base = base;
         loop {
             if stdout.read_exact(&mut buffer).is_err() {
@@ -1039,13 +1078,13 @@ impl Inner {
         silence_frames: usize,
     ) {
         // Stereo: two samples per frame.
-        let mut silence = silence_frames * 2;
+        let mut silence = silence_frames.saturating_mul(2);
         while silence > 0 {
             if !self.current(generation) {
                 return;
             }
             {
-                let mut queue = self.audio_queue.lock().unwrap();
+                let mut queue = self.audio_queue.hold();
                 if !self.current(generation) {
                     return;
                 }
@@ -1068,11 +1107,11 @@ impl Inner {
             };
             decoded_any = true;
             let mut samples = Vec::with_capacity(read / 2 + 1);
-            let mut iter = bytes[..read].iter().copied();
-            if let Some(low) = carry.take() {
-                if let Some(high) = iter.next() {
-                    samples.push(i16::from_le_bytes([low, high]));
-                }
+            let mut iter = bytes.iter().take(read).copied();
+            if let Some(low) = carry.take()
+                && let Some(high) = iter.next()
+            {
+                samples.push(i16::from_le_bytes([low, high]));
             }
             loop {
                 match (iter.next(), iter.next()) {
@@ -1089,7 +1128,7 @@ impl Inner {
                     return;
                 }
                 {
-                    let mut queue = self.audio_queue.lock().unwrap();
+                    let mut queue = self.audio_queue.hold();
                     if !self.current(generation) {
                         return;
                     }
@@ -1102,7 +1141,7 @@ impl Inner {
             }
         }
         // Let the queue drain before deciding what the end of audio means.
-        while self.current(generation) && !self.audio_queue.lock().unwrap().is_empty() {
+        while self.current(generation) && !self.audio_queue.hold().is_empty() {
             std::thread::sleep(Duration::from_millis(20));
         }
         if !self.current(generation) {
@@ -1125,7 +1164,7 @@ impl Inner {
             // waiting forever on a sample clock that can never advance.
             self.fall_back_to_wall_clock(generation);
         } else {
-            self.emit(Event::Error { generation, message: "The audio stream could not be decoded.".into() });
+            self.emit(Event::Error { generation, error: PlaybackError::Audio });
         }
     }
 
@@ -1187,7 +1226,7 @@ impl Inner {
     }
 
     fn register_subtitle_child(&self, pass: u64, mut child: Child) -> bool {
-        let mut slot = self.sub_child.lock().unwrap();
+        let mut slot = self.sub_child.hold();
         if !self.subtitle_pass_current(pass) {
             drop(slot);
             let _ = child.kill();
@@ -1207,12 +1246,12 @@ impl Inner {
     }
 
     fn queue_full_subtitles(self: &Arc<Self>, fast: bool) {
-        let config = self.config.lock().unwrap();
+        let config = self.config.hold();
         let (track, revision) = (config.subtitle_track, config.subtitle_revision);
         // Allocate in request order and detach only the old owned process.
         // A delayed worker can never take or replace a newer pass's child.
         let (pass, previous) = {
-            let mut slot = self.sub_child.lock().unwrap();
+            let mut slot = self.sub_child.hold();
             if fast && self.sub_fast.load(Ordering::Acquire)
                 && self.sub_fast_revision.load(Ordering::Acquire) == revision {
                 return;
@@ -1223,7 +1262,7 @@ impl Inner {
         };
         drop(config);
         let inner = self.clone();
-        std::thread::spawn(move || {
+        background("player-subtitle-scan", move || {
             if let Some(mut previous) = previous {
                 let _ = previous.kill();
                 let _ = previous.wait();
@@ -1231,7 +1270,7 @@ impl Inner {
             if let Some(track) = track {
                 inner.clone().full_subtitles(pass, track, revision, fast);
             }
-            let _slot = inner.sub_child.lock().unwrap();
+            let _slot = inner.sub_child.hold();
             if inner.subtitle_pass_current(pass) {
                 inner.sub_fast.store(false, Ordering::Release);
             }
@@ -1249,12 +1288,12 @@ impl Inner {
         // every peer first.
         let waited = Instant::now();
         while keep(&self)
-            && !(self.info.lock().unwrap().is_some() && self.started.load(Ordering::Acquire))
+            && !(self.info.hold().is_some() && self.started.load(Ordering::Acquire))
             && waited.elapsed() < Duration::from_secs(60)
         {
             std::thread::sleep(Duration::from_millis(50));
         }
-        let Some(info) = self.info.lock().unwrap().clone() else { return };
+        let Some(info) = self.info.hold().clone() else { return };
         if !keep(&self) || info.live {
             return;
         }
@@ -1313,8 +1352,7 @@ impl Inner {
         }
         let (duration, live) = self
             .info
-            .lock()
-            .unwrap()
+            .hold()
             .as_ref()
             .map_or((0.0, false), |i| (i.duration, i.live));
         if !live && (duration <= 0.0 || position >= duration - 5.0) {
@@ -1322,13 +1360,13 @@ impl Inner {
             return;
         }
         // Dropped connection mid-stream: reconnect, unless it keeps failing.
-        let recently = self.last_restart.lock().unwrap().elapsed() < Duration::from_secs(8);
+        let recently = self.last_restart.hold().elapsed() < Duration::from_secs(8);
         if recently {
-            let reason = self.last_error.lock().unwrap().clone();
-            self.emit(Event::Error { generation, message: if reason.is_empty() {
-                "The stream stopped unexpectedly.".into()
+            let reason = self.last_error.hold().clone();
+            self.emit(Event::Error { generation, error: if reason.is_empty() {
+                PlaybackError::Stopped
             } else {
-                format!("Playback failed: {reason}")
+                PlaybackError::Failed { reason }
             }});
         } else {
             // A reconnect from an old decoder must not supersede a seek.
@@ -1385,7 +1423,7 @@ impl QueueSource {
         if self.cursor >= self.local.len() {
             self.local.clear();
             self.cursor = 0;
-            let mut queue = inner.audio_queue.lock().unwrap();
+            let mut queue = inner.audio_queue.hold();
             // Whole stereo frames only, so channels never swap.
             let take = queue.len().min(2048) & !1;
             self.local.extend(queue.drain(..take));
@@ -1395,10 +1433,10 @@ impl QueueSource {
         }
         // Drift correction: at the start of every SLEW_EVERY-th frame, skip
         // one frame (catch up) or play this one twice (wait).
-        if self.cursor % 2 == 0 {
+        if self.cursor.is_multiple_of(2) {
             self.frame_count = self.frame_count.wrapping_add(1);
             let trim = inner.trim_frames.load(Ordering::Relaxed);
-            if trim != 0 && self.frame_count % SLEW_EVERY == 0 {
+            if trim != 0 && self.frame_count.is_multiple_of(SLEW_EVERY) {
                 if trim > 0 && self.cursor + 4 <= self.local.len() {
                     self.cursor += 2;
                     inner.consumed_frames.fetch_add(1, Ordering::Relaxed);
@@ -1410,9 +1448,9 @@ impl QueueSource {
                 }
             }
         }
-        let sample = self.local[self.cursor];
+        let sample = self.local.get(self.cursor).copied().unwrap_or(0);
         self.cursor += 1;
-        if self.cursor % 2 == 0 {
+        if self.cursor.is_multiple_of(2) {
             inner.consumed_frames.fetch_add(1, Ordering::Relaxed);
         }
         let volume = f32::from_bits(inner.volume.load(Ordering::Relaxed));
@@ -1449,7 +1487,7 @@ mod seek_tests {
         engine.set_audio_delay(0.25);
         engine.seek(30.0);
         assert!(engine.inner.current(0), "initial probe must remain current");
-        let config = engine.inner.config.lock().unwrap();
+        let config = engine.inner.config.hold();
         assert_eq!(config.speed, 1.5);
         assert_eq!(config.audio_track, 1);
         assert_eq!(config.audio_delay, 0.25);
@@ -1467,7 +1505,7 @@ mod seek_tests {
                 { "index": 5, "codec_type": "subtitle", "codec_name": "ass", "tags": { "Language": "eng", "Title": "Alternate" } }
             ]
         });
-        let info = parse_probe(&serde_json::to_vec(&json).unwrap(), 1080, false).unwrap();
+        let info = media_info(&serde_json::from_value(json).unwrap(), 1080, false).unwrap();
         assert_eq!(info.audio[0].language, "eng");
         assert_eq!(info.audio[0].title, "Surround");
         assert_eq!(info.subtitles.iter().map(|track| track.language.as_str()).collect::<Vec<_>>(), ["ara", "eng", "eng"]);
@@ -1477,22 +1515,22 @@ mod seek_tests {
     #[test]
     fn changing_settings_during_a_seek_keeps_the_requested_destination() {
         let engine = engine(String::new());
-        *engine.inner.info.lock().unwrap() = Some(MediaInfo { duration: 120.0, ..Default::default() });
-        let _restart = engine.inner.restart_lock.lock().unwrap();
+        *engine.inner.info.hold() = Some(MediaInfo { duration: 120.0, ..Default::default() });
+        let _restart = engine.inner.restart_lock.hold();
         engine.seek(80.0);
         engine.set_speed(1.5);
         engine.set_audio_delay(0.2);
         engine.set_audio_track(1);
-        assert_eq!(engine.inner.pending_seek.lock().unwrap().as_ref().map(|(_, position)| *position), Some(80.0));
-        assert_eq!(engine.inner.config.lock().unwrap().speed, 1.5);
+        assert_eq!(engine.inner.pending_seek.hold().as_ref().map(|(_, position)| *position), Some(80.0));
+        assert_eq!(engine.inner.config.hold().speed, 1.5);
         engine.stop();
     }
 
     #[test]
     fn setting_an_already_playing_live_stream_to_play_does_not_restart_it() {
         let engine = engine(String::new());
-        *engine.inner.info.lock().unwrap() = Some(MediaInfo { live: true, ..Default::default() });
-        let _restart = engine.inner.restart_lock.lock().unwrap();
+        *engine.inner.info.hold() = Some(MediaInfo { live: true, ..Default::default() });
+        let _restart = engine.inner.restart_lock.hold();
         engine.set_paused(false);
         engine.set_paused(false);
         assert_eq!(engine.inner.generation.load(Ordering::Acquire), 0);
@@ -1511,14 +1549,14 @@ mod seek_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         Arc::get_mut(&mut engine.inner).unwrap().emit = Box::new(move |event| { let _ = tx.send(event); });
         {
-            let mut clock = engine.inner.clock.lock().unwrap();
+            let mut clock = engine.inner.clock.hold();
             clock.audio = true;
             clock.base = 30.0;
         }
         engine.inner.consumed_frames.store(SAMPLE_RATE as u64, Ordering::Release);
         engine.inner.started.store(true, Ordering::Release);
         engine.inner.audio_unavailable(0, true);
-        assert!(!engine.inner.clock.lock().unwrap().audio);
+        assert!(!engine.inner.clock.hold().audio);
         assert!(engine.position() >= 31.0);
         assert!(rx.try_recv().is_err());
         engine.inner.audio_unavailable(0, false);
@@ -1536,7 +1574,7 @@ mod seek_tests {
             for position in 1..20_000 {
                 {
                     // This is the wall-clock reset performed by restart.
-                    let mut clock = inner.clock.lock().unwrap();
+                    let mut clock = inner.clock.hold();
                     clock.base = position as f64;
                     clock.anchor_position = position as f64;
                     clock.anchor = Instant::now();
@@ -1549,7 +1587,7 @@ mod seek_tests {
         // clock or copy a position sampled before the latest reset.
         for turn in 0..20_000 {
             engine.set_paused(turn % 2 == 0);
-            let clock = engine.inner.clock.lock().unwrap();
+            let clock = engine.inner.clock.hold();
             assert_eq!(clock.anchor_position, clock.base, "pause restored a stale seek position");
         }
         writer.join().unwrap();
@@ -1561,16 +1599,16 @@ mod seek_tests {
         let inner = &engine.inner;
         inner.started.store(true, Ordering::Release);
         {
-            let mut clock = inner.clock.lock().unwrap();
+            let mut clock = inner.clock.hold();
             clock.anchor_position = 20.0;
-            clock.anchor = Instant::now() - Duration::from_secs(5);
+            clock.anchor = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
         }
         engine.set_paused(true);
         let paused_position = engine.position();
-        inner.clock.lock().unwrap().anchor = Instant::now() - Duration::from_secs(60);
+        inner.clock.hold().anchor = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
         assert_eq!(engine.position(), paused_position);
         engine.set_paused(false);
-        assert_eq!(inner.clock.lock().unwrap().anchor_position, paused_position);
+        assert_eq!(inner.clock.hold().anchor_position, paused_position);
         assert!(engine.position() >= paused_position);
     }
 
@@ -1590,7 +1628,7 @@ mod seek_tests {
         assert_eq!(engine.inner.sub_pass.load(Ordering::Acquire), third, "a repeated fast-load request restarted the scan");
         engine.set_subtitle_track(None, 12);
         assert!(!engine.inner.subtitle_pass_current(third));
-        let config = engine.inner.config.lock().unwrap();
+        let config = engine.inner.config.hold();
         assert_eq!(config.subtitle_track, None);
         assert_eq!(config.subtitle_revision, 12);
     }
@@ -1599,10 +1637,10 @@ mod seek_tests {
     fn fast_subtitle_setting_applies_to_each_track_without_restarting_video() {
         let engine = engine(String::new());
         engine.set_subtitle_loading(true);
-        assert!(engine.inner.config.lock().unwrap().fast_subtitles);
+        assert!(engine.inner.config.hold().fast_subtitles);
         assert_eq!(engine.inner.sub_pass.load(Ordering::Acquire), 0, "no track is selected yet");
-        *engine.inner.info.lock().unwrap() = Some(MediaInfo { has_video: true, ..Default::default() });
-        let _restart = engine.inner.restart_lock.lock().unwrap();
+        *engine.inner.info.hold() = Some(MediaInfo { has_video: true, ..Default::default() });
+        let _restart = engine.inner.restart_lock.hold();
         engine.set_subtitle_track(Some(0), 10);
         let first = engine.inner.sub_pass.load(Ordering::Acquire);
         assert!(engine.inner.sub_fast.load(Ordering::Acquire));
@@ -1647,15 +1685,15 @@ mod seek_tests {
         assert!(inner.register_subtitle_child(pass, latest));
         assert!(!inner.register_subtitle_child(1, spawn()));
         {
-            let mut slot = inner.sub_child.lock().unwrap();
+            let mut slot = inner.sub_child.hold();
             let child = slot.as_mut().expect("current reader was removed");
             assert_eq!(child.id(), latest_id);
             assert!(child.try_wait().unwrap().is_none(), "current reader was killed");
         }
         engine.stop();
-        assert!(inner.sub_child.lock().unwrap().is_none());
+        assert!(inner.sub_child.hold().is_none());
         assert!(!inner.register_subtitle_child(pass, spawn()), "shutdown accepted a late reader");
-        assert!(inner.sub_child.lock().unwrap().is_none());
+        assert!(inner.sub_child.hold().is_none());
     }
 
     #[test]
@@ -1678,7 +1716,7 @@ mod seek_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut engine = engine(media.to_string_lossy().into_owned());
         Arc::get_mut(&mut engine.inner).unwrap().emit = Box::new(move |event| { let _ = tx.send(event); });
-        *engine.inner.info.lock().unwrap() = Some(MediaInfo {
+        *engine.inner.info.hold() = Some(MediaInfo {
             duration: 10.0,
             subtitles: (0..2).map(|stream_index| Track {
                 language: String::new(), title: String::new(), codec: "srt".into(), stream_index,
@@ -1727,7 +1765,7 @@ mod seek_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut engine = engine(media.to_string_lossy().into_owned());
         Arc::get_mut(&mut engine.inner).unwrap().emit = Box::new(move |event| { let _ = tx.send(event); });
-        *engine.inner.info.lock().unwrap() = Some(MediaInfo {
+        *engine.inner.info.hold() = Some(MediaInfo {
             duration: 1802.0, subtitles: vec![Track {
                 language: "eng".into(), title: String::new(), codec: "srt".into(), stream_index: 0,
             }], ..Default::default()
@@ -1736,7 +1774,7 @@ mod seek_tests {
         // This is the normal background request, without pressing Load all.
         // At the old 4x rate, a 30-minute timestamp would take minutes.
         {
-            let mut config = engine.inner.config.lock().unwrap();
+            let mut config = engine.inner.config.hold();
             config.subtitle_track = Some(0);
             config.subtitle_revision = 1;
         }
@@ -1856,9 +1894,9 @@ mod seek_tests {
         let engine = engine(String::new());
         let inner = &engine.inner;
         inner.generation.store(2, Ordering::Release);
-        inner.clock.lock().unwrap().audio = true;
+        inner.clock.hold().audio = true;
         inner.fall_back_to_wall_clock(1);
-        assert!(inner.clock.lock().unwrap().audio);
+        assert!(inner.clock.hold().audio);
     }
 
     #[test]
@@ -1884,17 +1922,17 @@ mod seek_tests {
         let track = |stream_index| Track {
             language: String::new(), title: String::new(), codec: String::new(), stream_index,
         };
-        *inner.info.lock().unwrap() = Some(MediaInfo {
+        *inner.info.hold() = Some(MediaInfo {
             duration: 20.0, width: 160, height: 90, fps: 20.0, has_video: true,
             audio: vec![track(1)], subtitles: vec![track(2)], ..Default::default()
         });
-        inner.config.lock().unwrap().subtitle_track = Some(0);
+        inner.config.hold().subtitle_track = Some(0);
         inner.audio_device.store(true, Ordering::Release);
         engine.set_paused(true);
         // Queue requests while startup is blocked to force superseded workers
         // to compete for the lock, then also interrupt active process starts.
         {
-            let _restart = inner.restart_lock.lock().unwrap();
+            let _restart = inner.restart_lock.hold();
             for second in 1..20 { engine.seek(second as f64 / 2.0); }
             engine.seek(3.0);
         }
@@ -1904,7 +1942,7 @@ mod seek_tests {
         }
         engine.seek(12.0);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !inner.started.load(Ordering::Acquire) || inner.clock.lock().unwrap().base != 12.0 {
+        while !inner.started.load(Ordering::Acquire) || inner.clock.hold().base != 12.0 {
             assert!(Instant::now() < deadline, "latest seek did not produce a frame");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -1919,7 +1957,7 @@ mod seek_tests {
             "-f", "null", "-"]).stdout(Stdio::null()).stderr(Stdio::null());
         hide_console(&mut stale);
         assert!(!inner.register_child(generation - 1, stale.spawn().unwrap()));
-        assert!(inner.children.lock().unwrap().iter_mut().all(|child| child.try_wait().unwrap().is_none()));
+        assert!(inner.children.hold().iter_mut().all(|child| child.try_wait().unwrap().is_none()));
 
         // Drive the real PCM queue without requiring a sound device in CI.
         let mut audio = QueueSource {
@@ -1939,7 +1977,7 @@ mod seek_tests {
         }
         assert!(pictures.len() >= 10, "video froze while audio advanced: {} distinct frames", pictures.len());
         engine.stop();
-        assert!(inner.children.lock().unwrap().is_empty());
+        assert!(inner.children.hold().is_empty());
     }
 }
 
@@ -1983,10 +2021,10 @@ impl rodio::Source for QueueSource {
         None
     }
     fn channels(&self) -> rodio::ChannelCount {
-        rodio::ChannelCount::new(2).unwrap()
+        STEREO
     }
     fn sample_rate(&self) -> rodio::SampleRate {
-        rodio::SampleRate::new(SAMPLE_RATE).unwrap()
+        DEVICE_RATE
     }
     fn total_duration(&self) -> Option<Duration> {
         None
@@ -2074,107 +2112,44 @@ fn output_geometry(info: &MediaInfo, max_height: u32) -> (u32, u32, f64) {
     (width, height, fps)
 }
 
-fn parse_rate(value: &str) -> f64 {
-    match value.split_once('/') {
-        Some((n, d)) => {
-            let (n, d) = (n.parse::<f64>().unwrap_or(0.0), d.parse::<f64>().unwrap_or(0.0));
-            if d > 0.0 { n / d } else { 0.0 }
-        }
-        None => value.parse().unwrap_or(0.0),
-    }
-}
-
-fn parse_probe(json: &[u8], max_height: u32, remote: bool) -> Option<MediaInfo> {
-    let value: Value = serde_json::from_slice(json).ok()?;
-    let streams = value.get("streams")?.as_array()?;
-    let mut info = MediaInfo {
-        duration: value
-            .pointer("/format/duration")
-            .and_then(Value::as_str)
-            .and_then(|d| d.parse().ok())
-            .unwrap_or(0.0),
-        ..MediaInfo::default()
-    };
-    for stream in streams {
-        let text = |key: &str| {
-            stream
-                .get(key)
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned()
-        };
-        let tag = |key: &str| {
-            stream
-                .get("tags")
-                .and_then(Value::as_object)
-                .and_then(|tags| tags.iter().find(|(name, _)| name.eq_ignore_ascii_case(key)).map(|(_, value)| value))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned()
-        };
-        let stream_index = stream.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+/// What of `probe` is played: the best picture that fits `max_height`, and
+/// every sound and subtitle track. `None` when nothing in it can play.
+fn media_info(probe: &Probe, max_height: u32, remote: bool) -> Option<MediaInfo> {
+    let mut info = MediaInfo { duration: probe.duration(), ..MediaInfo::default() };
+    for stream in &probe.streams {
         let track = || Track {
-            language: tag("language"),
-            title: tag("title"),
-            codec: text("codec_name"),
-            stream_index,
+            language: stream.tag("language").to_owned(),
+            title: stream.tag("title").to_owned(),
+            codec: stream.codec.clone(),
+            stream_index: stream.index,
         };
-        match text("codec_type").as_str() {
-            "video" => {
-                let cover = stream
-                    .pointer("/disposition/attached_pic")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0)
-                    == 1;
-                let width = stream.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
-                let height = stream.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
-                if cover || width == 0 || height == 0 {
-                    continue;
-                }
+        match stream.kind {
+            StreamKind::Video if stream.is_film() => {
                 // Adaptive streams expose every quality: take the best one
                 // that fits the height cap, else the smallest.
                 let fits = |h: u32| max_height == 0 || h <= max_height;
                 let better = !info.has_video
-                    || match (fits(height), fits(info.height)) {
-                        (true, true) => height > info.height,
+                    || match (fits(stream.height), fits(info.height)) {
+                        (true, true) => stream.height > info.height,
                         (true, false) => true,
                         (false, true) => false,
-                        (false, false) => height < info.height,
+                        (false, false) => stream.height < info.height,
                     };
                 if !better {
                     continue;
                 }
                 info.has_video = true;
-                info.video_index = stream_index;
-                info.width = width;
-                info.height = height;
-                info.hdr = matches!(text("color_transfer").as_str(), "smpte2084" | "arib-std-b67");
-                info.untagged = matches!(text("color_space").as_str(), "" | "unknown");
-                info.dolby_vision = stream
-                    .get("side_data_list")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .find(|d| {
-                        d.get("side_data_type").and_then(Value::as_str)
-                            == Some("DOVI configuration record")
-                    })
-                    .is_some_and(|d| {
-                        let number = |key: &str| d.get(key).and_then(Value::as_i64);
-                        number("dv_profile") == Some(5)
-                            || number("dv_bl_signal_compatibility_id") == Some(0)
-                    });
-                info.fps = parse_rate(&text("avg_frame_rate"));
-                if info.fps <= 1.0 {
-                    info.fps = parse_rate(&text("r_frame_rate"));
-                }
-                if info.width == 0 || info.height == 0 {
-                    info.has_video = false;
-                }
+                info.video_index = stream.index;
+                info.width = stream.width;
+                info.height = stream.height;
+                info.hdr = matches!(stream.color_transfer.as_str(), "smpte2084" | "arib-std-b67");
+                info.untagged = matches!(stream.color_space.as_str(), "" | "unknown");
+                info.dolby_vision = stream.needs_dolby_vision();
+                info.fps = stream.frame_rate();
             }
-            "audio" => info.audio.push(track()),
-            "subtitle" => info.subtitles.push(track()),
-            _ => {}
+            StreamKind::Audio => info.audio.push(track()),
+            StreamKind::Subtitle => info.subtitles.push(track()),
+            StreamKind::Video | StreamKind::Other => {}
         }
     }
     info.live = remote && info.duration <= 0.0;

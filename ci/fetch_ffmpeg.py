@@ -38,8 +38,8 @@ def verified_download(base, filename, manifest):
 def fetch(platform, dest):
     if platform not in ("windows", "linux"):
         raise ValueError("FFmpeg download supports Windows and Linux x64")
-    name = ("ffmpeg-n9.0-latest-win64-lgpl-shared-9.0.zip" if platform == "windows"
-            else "ffmpeg-n9.0-latest-linux64-lgpl-9.0.tar.xz")
+    name = ("ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip" if platform == "windows"
+            else "ffmpeg-n9.1-latest-linux64-lgpl-9.1.tar.xz")
     archive = verified_download(FFMPEG_RELEASE, name, "checksums.sha256")
     dest.mkdir(parents=True, exist_ok=True)
     # Copy only the required basenames, never archive paths or symlinks.

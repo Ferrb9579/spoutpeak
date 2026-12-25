@@ -62,7 +62,7 @@ dependencies = [
  "hashbrown 0.16.1",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
- "objc2-ui-kit",
+ "objc2-ui-kit 0.2.2",
 ]
 
 [[package]]
@@ -105,8 +105,8 @@ dependencies = [
  "accesskit_consumer",
  "hashbrown 0.16.1",
  "static_assertions",
- "windows 0.62.2",
- "windows-core 0.62.2",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
@@ -691,6 +691,12 @@ dependencies = [
 
 [[package]]
 name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
+name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
@@ -1096,6 +1102,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "console_error_panic_hook"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a06aeb73f470f66dcdbf7223caeebb85984942f22f1adb2a088cf9668146bbbc"
+dependencies = [
+ "cfg-if",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1202,7 +1218,7 @@ dependencies = [
  "jni",
  "js-sys",
  "libc",
- "mach2 0.6.0",
+ "mach2",
  "ndk",
  "ndk-context",
  "num-derive",
@@ -1215,8 +1231,8 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "web-sys",
- "windows 0.62.2",
- "windows-core 0.62.2",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
@@ -1239,25 +1255,25 @@ dependencies = [
 
 [[package]]
 name = "crash-context"
-version = "0.6.3"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "031ed29858d90cfdf27fe49fae28028a1f20466db97962fa2f4ea34809aeebf3"
+checksum = "1dcda9a2d5728c8230b540c9857ae9f8847d0d1b5951c50f6c766d63e0662eeb"
 dependencies = [
  "cfg-if",
  "libc",
- "mach2 0.4.3",
+ "mach2",
 ]
 
 [[package]]
 name = "crash-handler"
-version = "0.6.3"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2066907075af649bcb8bcb1b9b986329b243677e6918b2d920aa64b0aac5ace3"
+checksum = "b9897480a6a7009a9ca940c1813daf2755d8a3e6857e5ac4fd0ae526ff5682d1"
 dependencies = [
  "cfg-if",
  "crash-context",
  "libc",
- "mach2 0.4.3",
+ "mach2",
  "parking_lot",
 ]
 
@@ -1828,8 +1844,8 @@ dependencies = [
  "read-fonts",
  "roxmltree",
  "smallvec",
- "windows 0.62.2",
- "windows-core 0.62.2",
+ "windows",
+ "windows-core",
  "yeslogic-fontconfig-sys",
 ]
 
@@ -2373,7 +2389,7 @@ version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ddc03d96684f9226b8a787cdb71488417b53ab5ea8fdb1dac946cb9431cc8bff"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "bytes",
  "futures-channel",
  "futures-util",
@@ -2392,6 +2408,58 @@ dependencies = [
 ]
 
 [[package]]
+name = "i_curve"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea23f8e5921f3e477862ae1c4ac84b2782368ded24e2c768e4ac05629504efa3"
+dependencies = [
+ "i_key_sort",
+ "i_overlay",
+]
+
+[[package]]
+name = "i_float"
+version = "5.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f22f48d61ab8407d1764ce387d6688028fb936c9f0e748f41c523ef90a29d449"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "i_key_sort"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14269ee362009550495e20650ff3c2bca14a8147fe251e216760381ffed90b6f"
+
+[[package]]
+name = "i_overlay"
+version = "9.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ea6d146a0109540379a0675cda4672426091ed788416d9e084f4e2d6d24ee7b"
+dependencies = [
+ "i_float",
+ "i_key_sort",
+ "i_shape",
+ "i_tree",
+]
+
+[[package]]
+name = "i_shape"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa1878f91ef7921feaf1b2346253ebc5e661878b22d5715195c1d5dcf0f20ae5"
+dependencies = [
+ "i_float",
+]
+
+[[package]]
+name = "i_tree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "048af31de955890c62a8506fec511335a5089e91e1c516537add16f96c507d84"
+
+[[package]]
 name = "iana-time-zone"
 version = "0.1.65"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2403,7 +2471,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core",
 ]
 
 [[package]]
@@ -2640,6 +2708,7 @@ checksum = "413099315636c588ee8f011190b329b971a09a8fae9d157e01dcae8379468514"
 dependencies = [
  "displaydoc",
  "icu_locale_core",
+ "log",
  "serde",
  "stable_deref_trait",
  "writeable",
@@ -2759,7 +2828,8 @@ checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
 
 [[package]]
 name = "incular"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "incular-accessibility",
  "incular-android",
@@ -2789,7 +2859,8 @@ dependencies = [
 
 [[package]]
 name = "incular-accessibility"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "accesskit",
  "incular-core",
@@ -2798,7 +2869,8 @@ dependencies = [
 
 [[package]]
 name = "incular-android"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "incular-accessibility",
  "incular-config",
@@ -2820,18 +2892,30 @@ dependencies = [
 
 [[package]]
 name = "incular-animation"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
+ "futures-core",
  "incular-core",
 ]
 
 [[package]]
 name = "incular-assets"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "futures-channel",
+ "futures-core",
+ "incular-core",
+ "serde_json",
+]
 
 [[package]]
 name = "incular-config"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "icu_datetime",
  "icu_decimal",
@@ -2839,12 +2923,15 @@ dependencies = [
  "icu_plurals",
  "icu_provider",
  "incular-core",
+ "js-sys",
  "thiserror 2.0.21",
+ "wasm-bindgen",
 ]
 
 [[package]]
 name = "incular-controls"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "bitflags 2.13.2",
  "incular-config",
@@ -2860,22 +2947,32 @@ dependencies = [
 
 [[package]]
 name = "incular-core"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "bitflags 2.13.2",
+ "foldhash 0.2.0",
+ "futures-channel",
+ "futures-core",
+ "indexmap 2.14.2",
  "keyboard-types 0.8.3",
  "kurbo",
+ "libc",
  "palette",
  "serde",
  "serde_json",
  "smallvec",
+ "stacker",
  "thiserror 2.0.21",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-time",
 ]
 
 [[package]]
 name = "incular-desktop"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -2907,7 +3004,8 @@ dependencies = [
 
 [[package]]
 name = "incular-gestures"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "incular-core",
  "thiserror 2.0.21",
@@ -2915,7 +3013,8 @@ dependencies = [
 
 [[package]]
 name = "incular-host"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "incular-config",
  "incular-core",
@@ -2927,38 +3026,52 @@ dependencies = [
 
 [[package]]
 name = "incular-image"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
+ "futures-channel",
+ "gif",
  "image",
+ "image-webp",
+ "incular-animation",
+ "incular-assets",
  "incular-config",
  "incular-core",
+ "jpeg-decoder",
  "lru",
+ "png",
  "smart-default",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
 name = "incular-ios"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
+ "block2 0.6.2",
  "incular-accessibility",
  "incular-config",
  "incular-core",
+ "incular-host",
  "incular-mobile",
  "incular-platform",
  "incular-runtime",
  "incular-wgpu",
- "objc2 0.5.3",
- "objc2-foundation 0.2.2",
- "objc2-quartz-core 0.2.2",
- "objc2-ui-kit",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "objc2-ui-kit 0.3.2",
  "raw-window-handle",
+ "tracing",
  "tracing-subscriber",
 ]
 
 [[package]]
 name = "incular-layout"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "incular-config",
  "incular-core",
@@ -2966,7 +3079,8 @@ dependencies = [
 
 [[package]]
 name = "incular-linux"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "ashpd",
  "futures-util",
@@ -2985,18 +3099,22 @@ dependencies = [
 
 [[package]]
 name = "incular-macos"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
- "block2 0.5.1",
+ "block2 0.6.2",
  "incular-config",
+ "incular-core",
  "incular-desktop",
+ "incular-host",
  "incular-platform",
  "incular-runtime",
  "incular-widgets",
- "objc2 0.5.3",
- "objc2-app-kit 0.2.2",
- "objc2-foundation 0.2.2",
- "objc2-user-notifications",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "objc2-user-notifications 0.3.2",
  "raw-window-handle",
  "sys-locale",
  "url",
@@ -3005,7 +3123,8 @@ dependencies = [
 
 [[package]]
 name = "incular-material"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "incular-config",
  "incular-controls",
@@ -3022,8 +3141,12 @@ dependencies = [
 
 [[package]]
 name = "incular-mobile"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
+ "icu_properties",
+ "icu_segmenter",
+ "incular-accessibility",
  "incular-config",
  "incular-core",
  "incular-host",
@@ -3031,13 +3154,16 @@ dependencies = [
  "incular-runtime",
  "incular-wgpu",
  "pollster",
+ "tokio",
  "tracing",
 ]
 
 [[package]]
 name = "incular-navigation"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
+ "incular-animation",
  "incular-core",
  "incular-widgets",
  "serde",
@@ -3048,38 +3174,53 @@ dependencies = [
 
 [[package]]
 name = "incular-platform"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "directories",
  "incular-config",
  "incular-core",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "url",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
 name = "incular-rendering"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
+ "i_curve",
  "incular-assets",
+ "incular-config",
  "incular-core",
  "incular-image",
  "kurbo",
+ "smallvec",
  "smart-default",
 ]
 
 [[package]]
 name = "incular-runtime"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "bitflags 2.13.2",
+ "console_error_panic_hook",
  "incular-accessibility",
  "incular-animation",
+ "incular-assets",
  "incular-config",
  "incular-core",
+ "incular-gestures",
+ "incular-image",
  "incular-navigation",
  "incular-platform",
  "incular-rendering",
+ "incular-scroll",
  "incular-semantics",
  "incular-text",
  "incular-widgets",
@@ -3097,7 +3238,8 @@ dependencies = [
 
 [[package]]
 name = "incular-scroll"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "incular-animation",
  "incular-config",
@@ -3107,35 +3249,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "incular-segmenter"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
+dependencies = [
+ "icu_provider",
+ "icu_segmenter",
+ "miniz_oxide 0.9.1",
+]
+
+[[package]]
 name = "incular-semantics"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "incular-core",
 ]
 
 [[package]]
 name = "incular-text"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "bitflags 2.13.2",
  "icu_properties",
+ "icu_provider",
  "icu_segmenter",
  "incular-assets",
  "incular-config",
  "incular-core",
+ "incular-gestures",
  "incular-rendering",
+ "incular-segmenter",
+ "jni-sys 0.3.1",
  "lru",
+ "ndk-context",
+ "objc2-core-foundation",
  "parley",
  "serde_json",
+ "skrifa",
  "smallvec",
  "windows-sys 0.52.0",
 ]
 
 [[package]]
 name = "incular-wgpu"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "ab_glyph_rasterizer",
+ "ash",
  "bytemuck",
  "incular-assets",
  "incular-config",
@@ -3145,22 +3308,29 @@ dependencies = [
  "incular-rendering",
  "kurbo",
  "lyon_tessellation",
+ "miniz_oxide 0.9.1",
  "naga 22.1.0",
  "naga 30.0.2",
+ "ndk",
+ "objc2 0.6.5",
+ "objc2-io-surface",
+ "objc2-metal 0.3.2",
  "pollster",
  "postcard",
  "self_cell",
  "skrifa",
  "thiserror 2.0.21",
  "wgpu",
- "windows 0.58.0",
+ "windows",
 ]
 
 [[package]]
 name = "incular-widgets"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "bitflags 2.13.2",
+ "futures-channel",
  "icu_segmenter",
  "incular-animation",
  "incular-assets",
@@ -3174,16 +3344,21 @@ dependencies = [
  "incular-scroll",
  "incular-semantics",
  "incular-text",
+ "percent-encoding",
+ "regex",
  "serde_json",
+ "smallvec",
  "smart-default",
- "stacker",
  "thiserror 2.0.21",
+ "tracing",
  "typed-builder",
+ "url",
 ]
 
 [[package]]
 name = "incular-windows"
-version = "0.1.5"
+version = "0.1.6"
+source = "git+https://github.com/FabortLabs/incular?rev=a6b85df83e98adcd6def3048f59fbf8bcb28fbd3#a6b85df83e98adcd6def3048f59fbf8bcb28fbd3"
 dependencies = [
  "crash-handler",
  "incular-config",
@@ -3196,7 +3371,7 @@ dependencies = [
  "raw-window-handle",
  "sys-locale",
  "tauri-winrt-notification",
- "windows 0.58.0",
+ "windows",
  "windows-sys 0.52.0",
  "winit",
 ]
@@ -3431,6 +3606,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3568,7 +3749,7 @@ dependencies = [
  "async-trait",
  "axum-extra",
  "backon",
- "base64",
+ "base64 0.23.1",
  "bitvec",
  "byteorder",
  "bytes",
@@ -3594,7 +3775,7 @@ dependencies = [
  "librqbit-utp",
  "memmap2",
  "mime_guess",
- "nix 0.30.1",
+ "nix",
  "num-bigint",
  "parking_lot",
  "rand 0.10.4",
@@ -3619,7 +3800,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "walkdir",
- "windows 0.62.2",
+ "windows",
 ]
 
 [[package]]
@@ -3968,15 +4149,6 @@ dependencies = [
 
 [[package]]
 name = "mach2"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d640282b302c0bb0a2a8e0233ead9035e3bed871f0b7e81fe4a1ec829765db44"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
@@ -4063,9 +4235,9 @@ dependencies = [
 
 [[package]]
 name = "minidump-writer"
-version = "0.11.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e1fc14d6ded915b8e850801465e7096f77ed60bf87e4e85878d463720d9dc4d"
+checksum = "f742d7445a9d4c63826d302dadbbcb607745560108e88b21c4014a9724d09dbe"
 dependencies = [
  "bitflags 2.13.2",
  "byteorder",
@@ -4076,16 +4248,14 @@ dependencies = [
  "goblin",
  "libc",
  "log",
- "mach2 0.4.3",
+ "mach2",
  "memmap2",
- "memoffset",
  "minidump-common",
- "nix 0.29.0",
+ "process-backend",
  "procfs-core",
  "scroll",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -4281,18 +4451,6 @@ dependencies = [
  "libc",
  "thiserror 2.0.21",
  "winapi",
-]
-
-[[package]]
-name = "nix"
-version = "0.29.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71e2746dc3a24dd78b3cfcb7be93368c6de9963d30f43a6a73998a9cf4b17b46"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "cfg_aliases 0.2.2",
- "libc",
 ]
 
 [[package]]
@@ -4505,8 +4663,8 @@ dependencies = [
  "block2 0.5.1",
  "libc",
  "objc2 0.5.3",
- "objc2-core-data",
- "objc2-core-image",
+ "objc2-core-data 0.2.2",
+ "objc2-core-image 0.2.2",
  "objc2-foundation 0.2.2",
  "objc2-quartz-core 0.2.2",
 ]
@@ -4519,10 +4677,17 @@ checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
+ "objc2-cloud-kit 0.3.2",
+ "objc2-core-data 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-core-image 0.3.2",
+ "objc2-core-text",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
 ]
 
 [[package]]
@@ -4560,8 +4725,19 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.5.1",
  "objc2 0.5.3",
- "objc2-core-location",
+ "objc2-core-location 0.2.2",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-cloud-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73ad74d880bb43877038da939b7427bba67e9dd42004a18b809ba7d87cee241c"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -4611,6 +4787,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-data"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b402a653efbb5e82ce4df10683b6b28027616a2715e90009947d50b8dd298fa"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-core-foundation"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4649,6 +4836,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-image"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5d563b38d2b97209f8e861173de434bd0214cf020e3423a52624cd1d989f006"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-core-location"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4661,13 +4858,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-location"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca347214e24bc973fc025fd0d36ebb179ff30536ed1f80252706db19ee452009"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-core-text"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0cde0dfb48d25d2b4862161a4d5fcc0e3c24367869ad306b0c9ec0073bfed92d"
 dependencies = [
  "bitflags 2.13.2",
+ "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-core-graphics",
+]
+
+[[package]]
+name = "objc2-core-video"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d425caf1df73233f29fd8a5c3e5edbc30d2d4307870f802d18f00d83dc5141a6"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-io-surface",
 ]
 
 [[package]]
@@ -4709,6 +4931,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]
@@ -4747,6 +4970,7 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
 ]
 
 [[package]]
@@ -4769,9 +4993,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96c1358452b371bf9f104e21ec536d37a650eb10f7ee379fff67d2e08d537f1f"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
 ]
@@ -4795,16 +5022,37 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.5.1",
  "objc2 0.5.3",
- "objc2-cloud-kit",
- "objc2-core-data",
- "objc2-core-image",
- "objc2-core-location",
+ "objc2-cloud-kit 0.2.2",
+ "objc2-core-data 0.2.2",
+ "objc2-core-image 0.2.2",
+ "objc2-core-location 0.2.2",
  "objc2-foundation 0.2.2",
  "objc2-link-presentation",
  "objc2-quartz-core 0.2.2",
  "objc2-symbols",
  "objc2-uniform-type-identifiers",
- "objc2-user-notifications",
+ "objc2-user-notifications 0.2.2",
+]
+
+[[package]]
+name = "objc2-ui-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d87d638e33c06f577498cbcc50491496a3ed4246998a7fbba7ccb98b1e7eab22"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-cloud-kit 0.3.2",
+ "objc2-core-data 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-image 0.3.2",
+ "objc2-core-location 0.3.2",
+ "objc2-core-text",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "objc2-user-notifications 0.3.2",
 ]
 
 [[package]]
@@ -4827,8 +5075,21 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.5.1",
  "objc2 0.5.3",
- "objc2-core-location",
+ "objc2-core-location 0.2.2",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-user-notifications"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-core-location 0.3.2",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -5290,10 +5551,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "procfs-core"
-version = "0.17.0"
+name = "process-backend"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "239df02d8349b06fc07398a3a1697b06418223b1c7725085e801e7c0fc6a12ec"
+checksum = "07c02e259a3522eccc4957ee6e922db4945648fb7730a41192d919518d06a530"
+dependencies = [
+ "libc",
+ "log",
+ "process-reader",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "process-reader"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3024e1803f4b8c40cca8c1955243410354cb4d67f053af9210147416a7265535"
+dependencies = [
+ "libc",
+ "serde",
+]
+
+[[package]]
+name = "procfs-core"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6401bf7b6af22f78b563665d15a22e9aef27775b79b149a66ca022468a4e405"
 dependencies = [
  "bitflags 2.13.2",
  "hex",
@@ -5661,7 +5945,7 @@ version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "bytes",
  "futures-core",
  "futures-util",
@@ -6137,7 +6421,7 @@ version = "3.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df9adc193c780ef8f159aee8b61e2d5801aaa555e6eb0947fe45530ec506296f"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "bs58",
  "chrono",
  "hex",
@@ -6443,7 +6727,7 @@ name = "spoutpeak"
 version = "0.1.0"
 dependencies = [
  "axum",
- "base64",
+ "base64 0.23.1",
  "chrono",
  "cpal",
  "dirs 7.0.0",
@@ -6464,6 +6748,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "sonora",
+ "spoutpeak-protocol",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
@@ -6472,9 +6758,17 @@ dependencies = [
  "urlencoding",
  "webbrowser",
  "webpki-roots 1.0.12",
- "windows 0.62.2",
+ "windows",
  "winresource",
  "zip",
+]
+
+[[package]]
+name = "spoutpeak-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6597,7 +6891,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f37a6c354fd28fc9e322ed9bd47e3959576dad28c9d58ea1cf888cce1c7ccb36"
 dependencies = [
  "thiserror 2.0.21",
- "windows 0.62.2",
+ "windows",
  "windows-version",
 ]
 
@@ -7509,9 +7803,9 @@ dependencies = [
 
 [[package]]
 name = "webbrowser"
-version = "1.2.7"
+version = "1.2.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73e91ccd4698f2647d6137e8eb17a3f1dcfd63810be9029fb2398f507279b95b"
+checksum = "13b31216ad837f3f4062538be333d8431d37c11832ef86924a3d0ad50defdc2f"
 dependencies = [
  "jni",
  "log",
@@ -7705,8 +7999,8 @@ dependencies = [
  "web-sys",
  "wgpu-naga-bridge",
  "wgpu-types",
- "windows 0.62.2",
- "windows-result 0.4.1",
+ "windows",
+ "windows-result",
 ]
 
 [[package]]
@@ -7786,22 +8080,12 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "windows"
-version = "0.58.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd04d41d93c4992d421894c18c8b43496aa748dd4c081bac0dc93eb0489272b6"
-dependencies = [
- "windows-core 0.58.0",
- "windows-targets",
-]
-
-[[package]]
-name = "windows"
 version = "0.62.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "527fadee13e0c05939a6a05d5bd6eec6cd2e3dbd648b9f8e447c6518133d8580"
 dependencies = [
  "windows-collections",
- "windows-core 0.62.2",
+ "windows-core",
  "windows-future",
  "windows-numerics",
 ]
@@ -7812,20 +8096,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23b2d95af1a8a14a3c7367e1ed4fc9c20e0a26e79551b1454d72583c97cc6610"
 dependencies = [
- "windows-core 0.62.2",
-]
-
-[[package]]
-name = "windows-core"
-version = "0.58.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ba6d44ec8c2591c134257ce647b7ea6b20335bf6379a27dac5f1641fcf59f99"
-dependencies = [
- "windows-implement 0.58.0",
- "windows-interface 0.58.0",
- "windows-result 0.2.0",
- "windows-strings 0.1.0",
- "windows-targets",
+ "windows-core",
 ]
 
 [[package]]
@@ -7834,11 +8105,11 @@ version = "0.62.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb"
 dependencies = [
- "windows-implement 0.60.2",
- "windows-interface 0.59.3",
+ "windows-implement",
+ "windows-interface",
  "windows-link",
- "windows-result 0.4.1",
- "windows-strings 0.5.1",
+ "windows-result",
+ "windows-strings",
 ]
 
 [[package]]
@@ -7847,20 +8118,9 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1d6f90251fe18a279739e78025bd6ddc52a7e22f921070ccdc67dde84c605cb"
 dependencies = [
- "windows-core 0.62.2",
+ "windows-core",
  "windows-link",
  "windows-threading",
-]
-
-[[package]]
-name = "windows-implement"
-version = "0.58.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bbd5b46c938e506ecbce286b6628a02171d56153ba733b6c741fc627ec9579b"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -7868,17 +8128,6 @@ name = "windows-implement"
 version = "0.60.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "053e2e040ab57b9dc951b72c264860db7eb3b0200ba345b4e4c3b14f67855ddf"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "windows-interface"
-version = "0.58.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "053c4c462dc91d3b1504c6fe5a726dd15e216ba718e84a0e46a88fbe5ded3515"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7908,17 +8157,8 @@ version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e2e40844ac143cdb44aead537bbf727de9b044e107a0f1220392177d15b0f26"
 dependencies = [
- "windows-core 0.62.2",
+ "windows-core",
  "windows-link",
-]
-
-[[package]]
-name = "windows-result"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d1043d8214f791817bab27572aaa8af63732e11bf84aa21a45a78d6c317ae0e"
-dependencies = [
- "windows-targets",
 ]
 
 [[package]]
@@ -7928,16 +8168,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5"
 dependencies = [
  "windows-link",
-]
-
-[[package]]
-name = "windows-strings"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cd9b125c486025df0eabcb585e62173c6c9eddcec5d117d3b6e8c30e2ee4d10"
-dependencies = [
- "windows-result 0.2.0",
- "windows-targets",
 ]
 
 [[package]]
@@ -8084,7 +8314,7 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
- "objc2-ui-kit",
+ "objc2-ui-kit 0.2.2",
  "orbclient",
  "percent-encoding",
  "pin-project",

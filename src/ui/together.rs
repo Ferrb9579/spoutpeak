@@ -5,7 +5,9 @@ use super::motion;
 use super::widgets::{PAGE_PADDING, page, smooth};
 use crate::state::App;
 use crate::theme::*;
-use crate::together::{BUBBLE_SECONDS, ChatLine, Link, Member, Role};
+use crate::together::{BUBBLE_SECONDS, ChatLine, Link, role_label};
+use spoutpeak_protocol::Secret;
+use spoutpeak_protocol::room::{LineId, Member, Role};
 use incular::prelude::*;
 use std::time::Duration;
 
@@ -51,7 +53,7 @@ fn badge(role: Role, mine: bool) -> Widget {
             .child(row(vec![
                 icon(role_glyph(role), 11.0, color),
                 hgap(4.0),
-                text(role.label(), 10.5, FontWeight::W700, color).into(),
+                text(role_label(role), 10.5, FontWeight::W700, color).into(),
             ])),
     )
 }
@@ -85,7 +87,8 @@ fn copy_code(room: &str) -> Widget {
 
 /// The room password: masked until the eye is clicked, with a copy button.
 /// Only this pill rebuilds when it is revealed.
-fn password_pill(password: String, size: f32) -> Widget {
+fn password_pill(password: Secret, size: f32) -> Widget {
+    let password = password.expose().to_owned();
     Builder::new(move |_| {
         let shown = PASSWORD_SHOWN.with(|s| s.get());
         let value = if shown {
@@ -290,22 +293,22 @@ fn clock(at: u64) -> String {
 
 thread_local! {
     /// The chat line under the pointer (its id), for its edit/delete buttons.
-    static HOVERED_LINE: Signal<u64> = Signal::new(0);
+    static HOVERED_LINE: Signal<Option<LineId>> = Signal::new(None);
     /// The line being edited in the composer.
-    static EDITING: Signal<Option<u64>> = Signal::new(None);
+    static EDITING: Signal<Option<LineId>> = Signal::new(None);
 }
 
 /// Edit / delete for a chat line, shown while the pointer is on it. Its own
 /// builder: hovering rebuilds only these buttons, not the chat.
 fn line_actions(app: &App, line: &ChatLine) -> Widget {
-    let (mid, mine, text_now) = (line.mid, line.mine, line.text.clone());
+    let (mine, text_now) = (line.mine, line.text.clone());
     let controls = app.together.state.peek(|s| s.role.controls());
-    if mid == 0 || !(mine || controls) {
+    let Some(mid) = line.mid.filter(|_| mine || controls) else {
         return SizedBox::shrink().into();
-    }
+    };
     let app = app.clone();
     Builder::new(move |_| {
-        let shown = HOVERED_LINE.with(|h| h.get()) == mid || EDITING.with(|e| e.get()) == Some(mid);
+        let shown = HOVERED_LINE.with(|h| h.get()) == Some(mid) || EDITING.with(|e| e.get()) == Some(mid);
         if !shown {
             // Same width either way, so text doesn't reflow on hover.
             return SizedBox::new().width(if mine { 56.0 } else { 28.0 }).height(1.0).into();
@@ -379,7 +382,7 @@ fn chat_row(app: Option<&App>, line: &ChatLine, width: f32) -> Widget {
             .on_exit(move |_| {
                 HOVERED_LINE.with(|h| {
                     if h.get_untracked() == mid {
-                        h.set(0);
+                        h.set(None);
                     }
                 })
             })
@@ -536,7 +539,7 @@ fn voice_bar(app: &App, width: f32) -> Widget {
         ));
         children.push(hgap(10.0));
         let status = match &voice.problem {
-            Some(problem) => text(problem.clone(), 11.5, FontWeight::W500, DANGER),
+            Some(problem) => text(problem.to_string(), 11.5, FontWeight::W500, DANGER),
             None if voice.deafened => text("Deafened", 11.5, FontWeight::W600, MUTED),
             None if voice.muted => text("Muted", 11.5, FontWeight::W600, MUTED),
             None if voice.talking => text("Talking", 11.5, FontWeight::W600, GOOD),
@@ -728,8 +731,13 @@ fn sign_in_first(app: &App, width: f32) -> Widget {
     let go = app.clone();
     card(
         hrow(vec![
-            Expanded::new(panel_title(icons::log_in(), "Sign in to watch together", "Rooms show everyone by their account name")).into(),
-            hgap(12.0),
+            Expanded::new(panel_title(
+                icons::log_in(),
+                "Sign in to watch together",
+                "Rooms show everyone by their account name",
+            ))
+            .into(),
+            hgap(16.0),
             button("Sign in", Tone::Primary, move || go.go(crate::state::Route::Account)),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Center),

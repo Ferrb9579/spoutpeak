@@ -1,7 +1,39 @@
+#![allow(clippy::print_stdout, reason = "Cargo reads a build script's output")]
+
 #[path = "src/branding.rs"]
+#[cfg_attr(not(windows), expect(dead_code, reason = "only Windows needs straight-alpha icons here"))]
 mod branding;
 
-fn main() {
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+/// Why the build could not prepare the app's icons and resources.
+#[derive(Debug, thiserror::Error)]
+enum BuildError {
+    #[error("Cargo set no OUT_DIR")]
+    NoOutDir,
+    #[error("no profile directory above {}", .0.display())]
+    NoProfileDir(PathBuf),
+    #[error("assets/logo.svg does not render")]
+    Logo,
+    #[error("could not write {}: {reason}", .path.display())]
+    Icon { path: PathBuf, reason: String },
+    #[cfg(windows)]
+    #[error("could not embed the Windows resources: {0}")]
+    Resources(#[from] std::io::Error),
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            println!("cargo::error={error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), BuildError> {
     println!("cargo:rerun-if-changed=.git/HEAD");
     println!("cargo:rerun-if-changed=.git/index");
     if let Ok(output) = std::process::Command::new("git").args(["rev-parse", "--short=12", "HEAD"]).output()
@@ -11,43 +43,49 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=assets/logo.svg");
     println!("cargo:rerun-if-changed=src/branding.rs");
-    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
-    let profile = profile_dir(&out);
+    let out = out_dir()?;
+    let profile = profile_dir(&out)?;
     for (filename, size) in [("spoutpeak.png", 512), ("spoutpeak-macos.png", 1024)] {
+        let path = profile.join(filename);
         branding::render_pixmap(size, true)
-            .expect("valid logo.svg")
-            .save_png(profile.join(filename))
-            .expect("write packaging icon");
+            .ok_or(BuildError::Logo)?
+            .save_png(&path)
+            .map_err(|error| BuildError::Icon { path, reason: error.to_string() })?;
     }
     watch_url();
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
-        let icon = windows_icon();
-        res.set_icon(icon.to_str().expect("UTF-8 icon path"));
+        let icon = windows_icon()?;
+        res.set_icon(&icon.to_string_lossy());
         res.set("ProductName", "Spoutpeak");
         res.set("FileDescription", "Spoutpeak");
-        res.compile().expect("failed to embed Windows resources");
+        res.compile()?;
     }
+    Ok(())
+}
+
+fn out_dir() -> Result<PathBuf, BuildError> {
+    std::env::var_os("OUT_DIR").map(PathBuf::from).ok_or(BuildError::NoOutDir)
 }
 
 /// Cargo 1.100 nests package names beneath `build/`; older Cargo puts the
 /// package and hash in one directory. Find the profile without counting levels.
-fn profile_dir(out: &std::path::Path) -> &std::path::Path {
+fn profile_dir(out: &Path) -> Result<&Path, BuildError> {
     out.ancestors()
         .find(|path| path.file_name().is_some_and(|name| name == "build"))
-        .and_then(std::path::Path::parent)
-        .expect("Cargo profile directory above build/")
+        .and_then(Path::parent)
+        .ok_or_else(|| BuildError::NoProfileDir(out.to_owned()))
 }
 
 /// Build both the PE resource and installer icon from the same SVG. ICO uses
 /// standard 32-bit DIB frames, so the build needs no PNG intermediates.
 #[cfg(windows)]
-fn windows_icon() -> std::path::PathBuf {
+fn windows_icon() -> Result<PathBuf, BuildError> {
     let sizes = [16u32, 24, 32, 48, 64, 128, 256];
     let mut frames = Vec::new();
     for size in sizes {
-        let (_, _, rgba) = branding::render_logo(size, true).expect("valid logo.svg");
+        let (_, _, rgba) = branding::render_logo(size, true).ok_or(BuildError::Logo)?;
         let mask_stride = size.div_ceil(32) as usize * 4;
         let mut frame = Vec::new();
         frame.extend_from_slice(&40u32.to_le_bytes());
@@ -58,19 +96,22 @@ fn windows_icon() -> std::path::PathBuf {
         frame.extend_from_slice(&0u32.to_le_bytes());
         frame.extend_from_slice(&(size * size * 4).to_le_bytes());
         frame.extend_from_slice(&[0; 16]);
-        for y in (0..size as usize).rev() {
-            for x in 0..size as usize {
-                let at = (y * size as usize + x) * 4;
-                frame.extend_from_slice(&[rgba[at + 2], rgba[at + 1], rgba[at], rgba[at + 3]]);
-            }
+        // Bottom row first: colours as BGRA, then a 1-bit mask of what is
+        // fully transparent.
+        let (pixels, _) = rgba.as_chunks::<4>();
+        let rows = || pixels.chunks_exact(size as usize).rev();
+        for [r, g, b, a] in rows().flatten() {
+            frame.extend_from_slice(&[*b, *g, *r, *a]);
         }
-        for y in (0..size as usize).rev() {
-            let mut mask = vec![0u8; mask_stride];
-            for x in 0..size as usize {
-                if rgba[(y * size as usize + x) * 4 + 3] == 0 {
-                    mask[x / 8] |= 0x80 >> (x % 8);
-                }
-            }
+        for row in rows() {
+            let mut mask: Vec<u8> = row
+                .chunks(8)
+                .map(|bits| {
+                    let transparent = bits.iter().zip(0..).filter(|([.., a], _)| *a == 0);
+                    transparent.fold(0, |mask, (_, x)| mask | 0x80 >> x)
+                })
+                .collect();
+            mask.resize(mask_stride, 0);
             frame.extend_from_slice(&mask);
         }
         frames.push(frame);
@@ -89,14 +130,17 @@ fn windows_icon() -> std::path::PathBuf {
     for frame in frames {
         ico.extend_from_slice(&frame);
     }
-    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    let out = out_dir()?;
     let icon = out.join("spoutpeak.ico");
-    std::fs::write(&icon, &ico).expect("write Windows icon");
+    let write = |path: &Path| {
+        std::fs::write(path, &ico).map_err(|error| BuildError::Icon { path: path.to_owned(), reason: error.to_string() })
+    };
+    write(&icon)?;
     // The installer already consumes target/release/spoutpeak.exe; keep its
     // generated icon beside that executable for either Cargo build profile.
-    let profile = profile_dir(&out);
-    std::fs::write(profile.join("spoutpeak.ico"), ico).expect("write installer icon");
-    icon
+    let profile = profile_dir(&out)?;
+    write(&profile.join("spoutpeak.ico"))?;
+    Ok(icon)
 }
 
 /// Bakes the watch-together server URL into the app: `SPOUTPEAK_WATCH_URL`

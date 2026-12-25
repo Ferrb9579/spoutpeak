@@ -18,13 +18,17 @@
 use crate::addons::types::{Meta, Stream, Video};
 use crate::player::{Menu, Status};
 use crate::state::{App, Shared, ui};
-use serde_json::{Value, json};
+use crate::util::Hold;
+use spoutpeak_protocol::Secret;
+use spoutpeak_protocol::room::{
+    ClientMessage, Hello, HistoryLine, LineId, Media, Member, MemberId, Playback, Role, ServerMessage, Welcome,
+};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{self, Message};
 
 /// The watch-together server, from `.env` at build time.
 pub const SERVER_URL: &str = match option_env!("SPOUTPEAK_WATCH_URL") {
@@ -57,49 +61,34 @@ pub enum Link {
     Connected,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Role {
-    Host,
-    Cohost,
-    #[default]
-    Viewer,
-}
-
-impl Role {
-    fn parse(value: &Value) -> Self {
-        match value.as_str() {
-            Some("host") => Role::Host,
-            Some("cohost") => Role::Cohost,
-            _ => Role::Viewer,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Role::Host => "Host",
-            Role::Cohost => "Co-host",
-            Role::Viewer => "Viewer",
-        }
-    }
-
-    pub fn controls(self) -> bool {
-        self != Role::Viewer
+/// What a role is called.
+pub fn role_label(role: Role) -> &'static str {
+    match role {
+        Role::Host => "Host",
+        Role::Cohost => "Co-host",
+        Role::Viewer => "Viewer",
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Member {
-    pub id: u64,
-    pub name: String,
-    pub role: Role,
-    /// In the room's voice chat.
-    pub in_voice: bool,
-    /// Their own mute / deafen.
-    pub muted: bool,
-    pub deafened: bool,
-    /// Imposed by the host or a co-host.
-    pub mod_muted: bool,
-    pub mod_deafened: bool,
+/// Why the room's server could not be reached. Not retried here; the room
+/// decides that.
+#[derive(Debug, thiserror::Error)]
+enum ConnectError {
+    #[error("The watch-together server did not answer")]
+    TimedOut,
+    #[error("Could not reach the watch-together server: {0}")]
+    Tls(#[from] rustls::Error),
+    #[error("Could not reach the watch-together server: {0}")]
+    Socket(#[from] Box<tungstenite::Error>),
+}
+
+/// How a connection ended without us leaving.
+#[derive(Debug, thiserror::Error)]
+enum Dropped {
+    #[error(transparent)]
+    Refused(#[from] ConnectError),
+    #[error("Lost the connection to the watch-together room")]
+    Lost,
 }
 
 #[derive(Clone, Debug)]
@@ -113,8 +102,8 @@ pub struct ChatLine {
     /// This app's clock when it arrived (for the floating bubbles).
     pub received: Instant,
     pub mine: bool,
-    /// The line's id in the room (for editing and deleting); 0 when unknown.
-    pub mid: u64,
+    /// The line's id in the room, for editing and deleting.
+    pub mid: Option<LineId>,
     pub edited: bool,
 }
 
@@ -122,7 +111,7 @@ pub struct ChatLine {
 pub struct TogetherState {
     pub link: Link,
     pub room: String,
-    pub me: u64,
+    pub me: MemberId,
     pub role: Role,
     pub members: Vec<Member>,
     pub host_online: bool,
@@ -130,12 +119,12 @@ pub struct TogetherState {
     pub protected: bool,
     /// The password this app joined or created the room with (empty when
     /// it has none), to show and copy.
-    pub password: String,
+    pub password: Secret,
     pub chat: Vec<ChatLine>,
     /// Chat lines that arrived while the room panel was closed.
     pub unread: usize,
     /// Viewers whose player is waiting for data: (id, name).
-    pub waiting: Vec<(u64, String)>,
+    pub waiting: Vec<(MemberId, String)>,
     /// What the room is watching, for the room page.
     pub now_playing: Option<NowPlaying>,
     /// Where the room's playback was at a moment, to work out where it is
@@ -151,11 +140,11 @@ pub struct VoiceState {
     pub muted: bool,
     pub deafened: bool,
     /// Room ids of the people talking now.
-    pub speaking: Vec<u64>,
+    pub speaking: Vec<MemberId>,
     /// Our own microphone is sending speech.
     pub talking: bool,
     /// Why the microphone or speakers don't work.
-    pub problem: Option<String>,
+    pub problem: Option<crate::voice::VoiceProblem>,
 }
 
 /// What goes out on the room connection.
@@ -204,23 +193,33 @@ impl RoomClock {
 
 #[derive(Clone, Copy)]
 struct Pending {
-    position: f64,
-    paused: bool,
-    speed: f64,
+    playback: Playback,
     received: Instant,
+}
+
+impl Pending {
+    /// Playback another app described, made safe to act on.
+    fn new(playback: Playback) -> Self {
+        Self { playback: playback.sanitized(), received: Instant::now() }
+    }
+
+    /// Seconds into the video now.
+    fn position_now(&self) -> f64 {
+        self.playback.after(self.received.elapsed().as_secs_f64()).position
+    }
 }
 
 /// Where to reconnect to.
 #[derive(Clone, Default)]
 struct Ticket {
     room: String,
-    password: String,
-    token: String,
+    password: Secret,
+    token: Secret,
 }
 
 struct Inner {
     /// The room's current video, to open it again from the room page.
-    media: RefCell<Option<Value>>,
+    media: RefCell<Option<Media>>,
     /// The current connection's outgoing queue; shared with the voice
     /// thread, which sends its frames through it.
     tx: NetSlot,
@@ -285,10 +284,17 @@ impl Together {
         self.state.peek(|s| s.link == Link::Connected)
     }
 
-    fn send(&self, message: Value) {
-        if let Some(tx) = self.inner.tx.lock().unwrap().as_ref() {
-            let _ = tx.send(Out::Text(message.to_string()));
+    fn send(&self, message: &ClientMessage) {
+        if let Some(tx) = self.inner.tx.hold().as_ref()
+            && let Some(message) = encode(message)
+        {
+            let _ = tx.send(message);
         }
+    }
+
+    /// The running voice session.
+    fn voice(&self) -> Option<std::sync::Arc<crate::voice::Voice>> {
+        self.inner.voice.hold().clone()
     }
 
     /// Runs `apply` without echoing the changes it makes to the room.
@@ -299,13 +305,53 @@ impl Together {
     }
 }
 
+fn encode(message: &ClientMessage) -> Option<Out> {
+    serde_json::to_string(message)
+        .inspect_err(|error| tracing::error!(%error, "Could not encode a room message"))
+        .ok()
+        .map(Out::Text)
+}
+
+/// What this app puts in a room's [`Media`].
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Media {
+struct SharedMedia {
     stream: Stream,
     #[serde(default)]
     meta: Option<Meta>,
     #[serde(default)]
     video: Option<Video>,
+}
+
+impl SharedMedia {
+    fn from_wire(media: &Media) -> Result<Self, serde_json::Error> {
+        serde_json::from_value(media.0.clone())
+    }
+
+    fn to_wire(&self) -> Result<Media, serde_json::Error> {
+        serde_json::to_value(self).map(Media)
+    }
+
+    fn now_playing(&self) -> NowPlaying {
+        let title = self
+            .meta
+            .as_ref()
+            .and_then(|m| m.name.clone())
+            .or_else(|| self.stream.title.clone())
+            .or_else(|| self.stream.name.clone())
+            .unwrap_or_else(|| "A video".to_owned());
+        let episode = self.video.as_ref().map(|v| v.label()).unwrap_or_default();
+        let poster = self
+            .meta
+            .as_ref()
+            .and_then(|m| m.poster.clone())
+            .or_else(|| self.video.as_ref().and_then(|v| v.thumbnail.clone()));
+        let mut facts: Vec<String> = Vec::new();
+        if let Some(meta) = &self.meta {
+            facts.extend(meta.release_line());
+            facts.extend(meta.runtime.clone());
+        }
+        NowPlaying { title, episode, poster, facts: facts.join(" · ") }
+    }
 }
 
 impl App {
@@ -317,8 +363,8 @@ impl App {
         self.together_leave();
         *self.together.inner.ticket.borrow_mut() = Ticket {
             room: code.trim().to_ascii_uppercase(),
-            password: password.to_owned(),
-            token: String::new(),
+            password: Secret::new(password),
+            token: Secret::default(),
         };
         self.together.inner.retries.set(0);
         self.together.state.write(|s| {
@@ -341,32 +387,29 @@ impl App {
         together.inner.connection.set(connection);
         let ticket = together.inner.ticket.borrow().clone();
         let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
-        let _ = tx.send(Out::Text(
-            json!({
-                "t": "hello",
-                "name": name,
-                "room": ticket.room,
-                "password": ticket.password,
-                "token": ticket.token,
-                // The server names us after the account it belongs to.
-                "auth": auth,
-            })
-            .to_string(),
-        ));
-        *together.inner.tx.lock().unwrap() = Some(tx);
+        let hello = ClientMessage::Hello(Hello {
+            name,
+            room: ticket.room,
+            password: ticket.password,
+            token: ticket.token,
+            // The server names us after the account it belongs to.
+            auth,
+        });
+        if let Some(hello) = encode(&hello) {
+            let _ = tx.send(hello);
+        }
+        *together.inner.tx.hold() = Some(tx);
         let voice = together.inner.voice.clone();
 
         handle.spawn(async move {
             let socket = match tokio::time::timeout(Duration::from_secs(45), connect(SERVER_URL)).await {
                 Ok(Ok(socket)) => socket,
                 Ok(Err(error)) => {
-                    let message = format!("Could not reach the watch-together server: {error}");
-                    ui(move |app| app.together_dropped(connection, message));
+                    ui(move |app| app.together_dropped(connection, &error.into()));
                     return;
                 }
                 Err(_) => {
-                    let message = "The watch-together server did not answer".to_owned();
-                    ui(move |app| app.together_dropped(connection, message));
+                    ui(move |app| app.together_dropped(connection, &ConnectError::TimedOut.into()));
                     return;
                 }
             };
@@ -386,13 +429,13 @@ impl App {
             while let Some(Ok(frame)) = stream.next().await {
                 match frame {
                     Message::Text(text) => {
-                        if let Ok(message) = serde_json::from_str::<Value>(text.as_str()) {
+                        if let Ok(message) = serde_json::from_str::<ServerMessage>(text.as_str()) {
                             ui(move |app| app.together_message(connection, message));
                         }
                     }
                     // Voice: decoded right here, off the UI thread.
                     Message::Binary(frame) => {
-                        let session = voice.lock().unwrap().clone();
+                        let session = voice.hold().clone();
                         if let Some(session) = session {
                             session.receive(&frame);
                         }
@@ -403,9 +446,7 @@ impl App {
                 }
             }
             writer.abort();
-            ui(move |app| {
-                app.together_dropped(connection, "Lost the connection to the watch-together room".into())
-            });
+            ui(move |app| app.together_dropped(connection, &Dropped::Lost));
         });
     }
 
@@ -414,7 +455,7 @@ impl App {
         let together = &self.together;
         together.inner.connection.set(together.inner.connection.get() + 1);
         // Dropping the sender ends the writer, which closes the socket.
-        together.inner.tx.lock().unwrap().take();
+        together.inner.tx.hold().take();
         self.together_stop_voice();
         *together.inner.ticket.borrow_mut() = Ticket::default();
         together.inner.media.borrow_mut().take();
@@ -434,19 +475,19 @@ impl App {
 
     /// The connection ended without us leaving: retry while there is a
     /// room to go back to.
-    fn together_dropped(&self, connection: u64, message: String) {
+    fn together_dropped(&self, connection: u64, reason: &Dropped) {
         let together = &self.together;
         if together.inner.connection.get() != connection {
             return;
         }
-        together.inner.tx.lock().unwrap().take();
+        together.inner.tx.hold().take();
         let can_retry = !together.inner.ticket.borrow().token.is_empty();
         let attempt = together.inner.retries.get();
-        if !can_retry || attempt >= RETRY_WAITS.len() {
+        let Some(&wait) = RETRY_WAITS.get(attempt).filter(|_| can_retry) else {
             self.together_leave();
-            self.notify(message);
+            self.notify(reason.to_string());
             return;
-        }
+        };
         together.inner.retries.set(attempt + 1);
         if attempt == 0 {
             self.notify("Connection to the room dropped. Reconnecting…");
@@ -456,7 +497,7 @@ impl App {
             s.waiting.clear();
         });
         crate::state::spawn(
-            async move { tokio::time::sleep(Duration::from_secs(RETRY_WAITS[attempt])).await },
+            async move { tokio::time::sleep(Duration::from_secs(wait)).await },
             move |app, ()| {
                 let together = &app.together;
                 if together.inner.connection.get() == connection
@@ -468,58 +509,42 @@ impl App {
         );
     }
 
-    fn together_message(&self, connection: u64, message: Value) {
-        let together = self.together.clone();
-        if together.inner.connection.get() != connection {
+    fn together_message(&self, connection: u64, message: ServerMessage) {
+        if self.together.inner.connection.get() != connection {
             return;
         }
-        let from = message["from"].as_str().unwrap_or("Someone").to_owned();
-        match message["t"].as_str().unwrap_or_default() {
-            "welcome" => self.together_welcome(&message),
-            "error" => {
-                let text = message["message"].as_str().unwrap_or("The room refused the request").to_owned();
-                if together.connected() {
-                    // A refused action; still in the room.
-                    self.notify(text);
-                } else {
+        let state = &self.together.state;
+        match message {
+            ServerMessage::Welcome(welcome) => self.together_welcome(*welcome),
+            ServerMessage::Error { message, .. } => {
+                // In a room it is one refused action; else we weren't let in.
+                if !self.together.connected() {
                     self.together_leave();
-                    self.notify(text);
                 }
+                self.notify(message);
             }
-            "kicked" => {
+            ServerMessage::Kicked => {
                 self.together_leave();
                 self.notify("You were removed from the room");
             }
-            // This app rejoined on a newer connection; that one carries on.
-            "replaced" => {}
-            "pong" => {
-                if let Some(sent) = together.inner.ping_sent.take() {
-                    let half = sent.elapsed().as_secs_f64() / 2.0;
-                    let old = together.inner.half_rtt.get();
-                    // Spikes come and go: follow drops at once, rises slowly.
-                    together.inner.half_rtt.set(if half < old { half } else { old * 0.8 + half * 0.2 });
+            ServerMessage::Pong => self.together_pong(),
+            ServerMessage::Members { members, host_online } => self.together_members(members, host_online),
+            ServerMessage::Chat(chat) => self.together_chat_line(HistoryLine::Chat(chat)),
+            ServerMessage::Notice(notice) => self.together_chat_line(HistoryLine::Notice(notice)),
+            ServerMessage::ChatEdited { mid, text } => state.write(|s| {
+                if let Some(line) = s.chat.iter_mut().find(|l| l.mid == Some(mid)) {
+                    line.text = text;
+                    line.edited = true;
+                }
+            }),
+            ServerMessage::ChatDeleted { mid } => {
+                if state.peek(|s| s.chat.iter().any(|l| l.mid == Some(mid))) {
+                    state.write(|s| s.chat.retain(|l| l.mid != Some(mid)));
                 }
             }
-            "members" => self.together_members(&message),
-            "chat_edited" => {
-                let mid = message["mid"].as_u64().unwrap_or(0);
-                let text = message["text"].as_str().unwrap_or_default().to_owned();
-                together.state.write(|s| {
-                    if let Some(line) = s.chat.iter_mut().find(|l| l.mid == mid) {
-                        line.text = text;
-                        line.edited = true;
-                    }
-                });
-            }
-            "chat_deleted" => {
-                let mid = message["mid"].as_u64().unwrap_or(0);
-                if together.state.peek(|s| s.chat.iter().any(|l| l.mid == mid)) {
-                    together.state.write(|s| s.chat.retain(|l| l.mid != mid));
-                }
-            }
-            "chat_cleared" => {
-                let by_me = message["id"].as_u64() == Some(together.state.peek(|s| s.me));
-                together.state.write(|s| {
+            ServerMessage::ChatCleared { from, id } => {
+                let by_me = state.peek(|s| s.me) == id;
+                state.write(|s| {
                     s.chat.clear();
                     s.unread = 0;
                 });
@@ -527,138 +552,141 @@ impl App {
                     self.notify(format!("{from} cleared the chat"));
                 }
             }
-            "chat" | "notice" => {
-                let line = chat_line(&message, together.state.peek(|s| s.me));
-                let open = self.player.state.peek(|s| s.menu == Menu::Together);
-                let counts = line.from.is_some() && !line.mine && !open;
-                together.state.write(|s| {
-                    s.chat.push(line);
-                    if s.chat.len() > CHAT_KEEP {
-                        s.chat.remove(0);
-                    }
-                    if counts {
-                        s.unread += 1;
-                    }
-                });
-                // Hide the floating bubble again.
-                crate::state::spawn(
-                    async { tokio::time::sleep(Duration::from_secs(BUBBLE_SECONDS) + Duration::from_millis(100)).await },
-                    |app, ()| app.together.state.write(|_| ()),
-                );
+            ServerMessage::Media { media, .. } => {
+                self.together.inner.leader.set(false);
+                state.write(|s| s.clock = None);
+                self.together_play_media(&media);
             }
-            "media" => {
-                together.inner.leader.set(false);
-                together.state.write(|s| s.clock = None);
-                self.together_play_media(&message["media"]);
+            ServerMessage::State { playback, heartbeat, latency, from, id } => {
+                self.together_remote_state(playback, heartbeat, latency, &from, id);
             }
-            "state" => {
-                let heartbeat = message["hb"].as_bool().unwrap_or(false);
-                if !heartbeat {
-                    together.inner.leader.set(false);
-                }
-                if let Some(mut state) = parse_state(&message) {
-                    self.together_set_clock(&message, state);
-                    // It was sent this long ago: the sender's trip to the
-                    // server, plus ours from it.
-                    let delay = message["lat"].as_f64().unwrap_or(0.0).clamp(0.0, 2.0)
-                        + together.inner.half_rtt.get();
-                    state.received =
-                        Instant::now().checked_sub(Duration::from_secs_f64(delay)).unwrap_or(state.received);
-                    let was_paused = self.player.state.peek(|s| s.paused);
-                    self.together_apply_state(state, heartbeat);
-                    let by_person = message["id"].as_u64().unwrap_or(0) != 0;
-                    if !heartbeat && by_person && was_paused != state.paused {
-                        self.notify(format!("{from} {}", if state.paused { "paused" } else { "resumed" }));
-                    }
-                }
-            }
-            "buffering" => {
-                let id = message["id"].as_u64().unwrap_or(0);
-                let on = message["on"].as_bool().unwrap_or(false);
-                together.state.write(|s| {
-                    s.waiting.retain(|(other, _)| *other != id);
-                    if on {
-                        s.waiting.push((id, from.clone()));
-                    }
-                });
-                let anyone = together.state.peek(|s| !s.waiting.is_empty());
-                let (paused, playing) = self
-                    .player
-                    .state
-                    .peek(|s| (s.paused, s.status == Status::Playing));
-                if anyone && playing && !paused {
-                    together.inner.auto_paused.set(true);
-                    together.quietly(|| self.toggle_pause());
-                } else if !anyone && together.inner.auto_paused.replace(false) {
-                    self.together_resume_after_wait();
-                }
-            }
-            _ => {}
+            ServerMessage::Buffering { on, from, id } => self.together_buffering(id, from, on),
+            // This app rejoined on a newer connection; that one carries on.
+            ServerMessage::Replaced | ServerMessage::Unknown => {}
         }
     }
 
-    fn together_welcome(&self, message: &Value) {
-        let together = self.together.clone();
+    fn together_pong(&self) {
+        let inner = &self.together.inner;
+        if let Some(sent) = inner.ping_sent.take() {
+            let half = sent.elapsed().as_secs_f64() / 2.0;
+            let old = inner.half_rtt.get();
+            // Spikes come and go: follow drops at once, rises slowly.
+            inner.half_rtt.set(if half < old { half } else { old * 0.8 + half * 0.2 });
+        }
+    }
+
+    fn together_chat_line(&self, line: HistoryLine) {
+        let state = &self.together.state;
+        let Some(line) = ChatLine::new(line, state.peek(|s| s.me)) else { return };
+        let open = self.player.state.peek(|s| s.menu == Menu::Together);
+        let counts = line.from.is_some() && !line.mine && !open;
+        state.write(|s| {
+            s.chat.push(line);
+            let excess = s.chat.len().saturating_sub(CHAT_KEEP);
+            s.chat.drain(..excess);
+            if counts {
+                s.unread += 1;
+            }
+        });
+        // Hide the floating bubble again.
+        crate::state::spawn(
+            async { tokio::time::sleep(Duration::from_secs(BUBBLE_SECONDS) + Duration::from_millis(100)).await },
+            |app, ()| app.together.state.write(|_| ()),
+        );
+    }
+
+    /// Someone else played, paused, sought or sent their heartbeat.
+    fn together_remote_state(&self, playback: Playback, heartbeat: bool, latency: f64, from: &str, by: MemberId) {
+        let inner = &self.together.inner;
+        if !heartbeat {
+            inner.leader.set(false);
+        }
+        let mut pending = Pending::new(playback);
+        self.together_set_clock(pending);
+        // It was sent this long ago: the sender's trip to the server, plus
+        // ours from it.
+        let latency = if latency.is_finite() { latency.clamp(0.0, 2.0) } else { 0.0 };
+        pending.received = Duration::try_from_secs_f64(latency + inner.half_rtt.get())
+            .ok()
+            .and_then(|delay| Instant::now().checked_sub(delay))
+            .unwrap_or(pending.received);
+        let was_paused = self.player.state.peek(|s| s.paused);
+        let paused = pending.playback.paused;
+        self.together_apply_state(pending);
+        if !heartbeat && by != MemberId::ROOM && was_paused != paused {
+            self.notify(format!("{from} {}", if paused { "paused" } else { "resumed" }));
+        }
+    }
+
+    /// Everyone waits while someone's player has no data.
+    fn together_buffering(&self, id: MemberId, name: String, on: bool) {
+        let together = &self.together;
+        together.state.write(|s| {
+            s.waiting.retain(|(other, _)| *other != id);
+            if on {
+                s.waiting.push((id, name));
+            }
+        });
+        let anyone = together.state.peek(|s| !s.waiting.is_empty());
+        let (paused, playing) = self.player.state.peek(|s| (s.paused, s.status == Status::Playing));
+        if anyone && playing && !paused {
+            together.inner.auto_paused.set(true);
+            together.quietly(|| self.toggle_pause());
+        } else if !anyone && together.inner.auto_paused.replace(false) {
+            self.together_resume_after_wait();
+        }
+    }
+
+    fn together_welcome(&self, welcome: Welcome) {
+        let Welcome { room, you: me, token, role, members, media, state, chat, host_online, protected } = welcome;
+        let together = &self.together;
         let rejoined = together.state.peek(|s| s.link == Link::Reconnecting);
-        let room = message["room"].as_str().unwrap_or_default().to_owned();
-        let role = Role::parse(&message["role"]);
-        let me = message["you"].as_u64().unwrap_or(0);
-        let protected = message["protected"].as_bool().unwrap_or(false);
         let password = {
             let mut ticket = together.inner.ticket.borrow_mut();
-            ticket.room = room.clone();
-            ticket.token = message["token"].as_str().unwrap_or_default().to_owned();
-            if protected { ticket.password.clone() } else { String::new() }
+            ticket.room.clone_from(&room);
+            ticket.token = token;
+            if protected { ticket.password.clone() } else { Secret::default() }
         };
         let cleared_at = together.inner.chat_cleared_at.get();
         together.inner.retries.set(0);
-        let chat: Vec<ChatLine> = message["chat"]
-            .as_array()
-            .map(|lines| {
-                lines
-                    .iter()
-                    .map(|line| chat_line(line, me))
-                    .filter(|line| line.at >= cleared_at)
-                    .map(|mut line| {
-                        // History, not news: no floating bubble.
-                        line.received = Instant::now()
-                            .checked_sub(Duration::from_secs(3600))
-                            .unwrap_or(line.received);
-                        line
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        // History, not news: no floating bubbles.
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(3600));
+        let chat: Vec<ChatLine> = chat
+            .into_iter()
+            .filter_map(|line| ChatLine::new(line, me))
+            .filter(|line| line.at >= cleared_at)
+            .map(|line| ChatLine { received: long_ago.unwrap_or(line.received), ..line })
+            .collect();
         let voice = together.state.peek(|s| s.voice.clone());
         together.state.write(|s| {
             s.link = Link::Connected;
-            s.room = room.clone();
+            s.room.clone_from(&room);
             s.me = me;
             s.role = role;
-            s.members = members(&message["members"]);
-            s.host_online = message["host_online"].as_bool().unwrap_or(false);
+            s.members = members;
+            s.host_online = host_online;
             s.protected = protected;
             s.password = password;
             s.chat = chat;
             s.waiting.clear();
+            s.clock = None;
         });
 
         if voice.joined {
             // Back in the room after a dropped connection: back in voice too.
-            together.send(json!({ "t": "voice_join" }));
-            together.send(json!({ "t": "voice_state", "muted": voice.muted, "deafened": voice.deafened }));
+            together.send(&ClientMessage::VoiceJoin);
+            together.send(&ClientMessage::VoiceState { muted: Some(voice.muted), deafened: Some(voice.deafened) });
         }
 
-        let media = &message["media"];
-        self.together_remember_media(media);
-        let clock = parse_state(&message["state"]);
-        together.state.write(|s| s.clock = None);
-        if let Some(state) = clock {
-            self.together_set_clock(&message["state"], state);
+        let state = state.map(Pending::new);
+        if let Some(state) = state {
+            self.together_set_clock(state);
         }
-        if media.is_null() {
+        let Some(media) = media else {
             // A new room, or nobody has picked anything yet: share what is
             // playing here.
+            self.together_remember_media(None);
             together.inner.leader.set(role.controls());
             if role.controls() && self.player.state.peek(|s| s.status == Status::Playing) {
                 self.together_share_current();
@@ -667,50 +695,47 @@ impl App {
                 self.notify(format!("Room {room} is open. Share the code to watch together."));
             }
             return;
-        }
+        };
         together.inner.leader.set(false);
-        if rejoined {
-            self.notify("Reconnected to the room");
-            // Same video still open: only catch up.
-            let same = self.player.current_media().is_some_and(|(stream, _, _)| {
-                serde_json::to_value(&stream).ok().as_ref() == Some(&media["stream"])
+        // After a reconnect with the same video still open, only catch up.
+        let same = rejoined
+            && SharedMedia::from_wire(&media).is_ok_and(|shared| {
+                self.player.current_media().is_some_and(|(stream, _, _)| stream == shared.stream)
             });
-            if same {
-                if let Some(state) = parse_state(&message["state"]) {
-                    self.together_apply_state(state, false);
-                }
-                return;
-            }
+        self.notify(if rejoined {
+            "Reconnected to the room".to_owned()
         } else {
-            self.notify(format!("Joined room {room} as {}", role.label().to_lowercase()));
+            format!("Joined room {room} as {}", role_label(role).to_lowercase())
+        });
+        if same {
+            self.together_remember_media(Some(&media));
+        } else {
+            self.together_play_media(&media);
         }
-        self.together_play_media(media);
-        if let Some(state) = parse_state(&message["state"]) {
-            self.together_apply_state(state, false);
+        if let Some(state) = state {
+            self.together_apply_state(state);
         }
     }
 
-    fn together_members(&self, message: &Value) {
+    fn together_members(&self, list: Vec<Member>, host_online: bool) {
         let together = &self.together;
-        let list = members(&message["members"]);
-        let host_online = message["host_online"].as_bool().unwrap_or(false);
         let (before, me) = together.state.peek(|s| (s.role, s.me));
-        let role = list.iter().find(|m| m.id == me).map_or(before, |m| m.role);
+        let mine = list.iter().find(|m| m.id == me).cloned();
+        let role = mine.as_ref().map_or(before, |m| m.role);
+        let first_cohost = list.iter().find(|m| m.role == Role::Cohost).map(|m| m.id);
         together.state.write(|s| {
-            s.members = list.clone();
-            s.host_online = host_online;
-            s.role = role;
             // Someone who left is no longer holding anyone up.
             s.waiting.retain(|(id, _)| list.iter().any(|m| m.id == *id));
+            s.members = list;
+            s.host_online = host_online;
+            s.role = role;
         });
-        let mine = list.iter().find(|m| m.id == me).cloned();
-        if let Some(mine) = mine {
-            let session = together.inner.voice.lock().unwrap().clone();
-            if let Some(session) = session {
-                let (muted, deafened) = together.state.peek(|s| (s.voice.muted, s.voice.deafened));
-                session.set_muted(muted || mine.mod_muted);
-                session.set_deafened(deafened || mine.mod_deafened);
-            }
+        if let Some(mine) = mine
+            && let Some(session) = together.voice()
+        {
+            let (muted, deafened) = together.state.peek(|s| (s.voice.muted, s.voice.deafened));
+            session.set_muted(muted || mine.mod_muted);
+            session.set_deafened(deafened || mine.mod_deafened);
         }
         if role != before {
             self.notify(match role {
@@ -721,12 +746,9 @@ impl App {
         }
         if !role.controls() {
             together.inner.leader.set(false);
-        } else if !host_online {
+        } else if !host_online && first_cohost == Some(me) {
             // The host is away: the first co-host keeps everyone in step.
-            let first = list.iter().find(|m| m.role == Role::Cohost).map(|m| m.id);
-            if first == Some(me) {
-                together.inner.leader.set(true);
-            }
+            together.inner.leader.set(true);
         }
         if together.state.peek(|s| s.waiting.is_empty()) && together.inner.auto_paused.replace(false) {
             self.together_resume_after_wait();
@@ -739,39 +761,23 @@ impl App {
         }
     }
 
-    fn together_play_media(&self, media: &Value) {
-        self.together_remember_media(media);
-        let Ok(media) = serde_json::from_value::<Media>(media.clone()) else {
-            self.notify("Could not open the room's video");
-            return;
+    fn together_play_media(&self, media: &Media) {
+        self.together_remember_media(Some(media));
+        let shared = match SharedMedia::from_wire(media) {
+            Ok(shared) => shared,
+            Err(error) => {
+                tracing::warn!(%error, "Could not read the room's video");
+                self.notify("Could not open the room's video");
+                return;
+            }
         };
         self.together.inner.pending.set(None);
-        self.together.quietly(|| self.play_with(&media.stream, media.meta, media.video));
+        self.together.quietly(|| self.play_with(&shared.stream, shared.meta, shared.video));
     }
 
-    fn together_remember_media(&self, media: &Value) {
-        *self.together.inner.media.borrow_mut() = (!media.is_null()).then(|| media.clone());
-        let now = serde_json::from_value::<Media>(media.clone()).ok().map(|media| {
-            let title = media
-                .meta
-                .as_ref()
-                .and_then(|m| m.name.clone())
-                .or_else(|| media.stream.title.clone())
-                .or_else(|| media.stream.name.clone())
-                .unwrap_or_else(|| "A video".to_owned());
-            let episode = media.video.as_ref().map(|v| v.label()).unwrap_or_default();
-            let poster = media
-                .meta
-                .as_ref()
-                .and_then(|m| m.poster.clone())
-                .or_else(|| media.video.as_ref().and_then(|v| v.thumbnail.clone()));
-            let mut facts: Vec<String> = Vec::new();
-            if let Some(meta) = &media.meta {
-                facts.extend(meta.release_line());
-                facts.extend(meta.runtime.clone());
-            }
-            NowPlaying { title, episode, poster, facts: facts.join(" · ") }
-        });
+    fn together_remember_media(&self, media: Option<&Media>) {
+        *self.together.inner.media.borrow_mut() = media.cloned();
+        let now = media.and_then(|media| SharedMedia::from_wire(media).ok()).map(|shared| shared.now_playing());
         self.together.state.write(|s| s.now_playing = now);
     }
 
@@ -785,21 +791,17 @@ impl App {
     }
 
     /// Applies the room's playback state now, or once the stream is open.
-    fn together_apply_state(&self, state: Pending, heartbeat: bool) {
+    fn together_apply_state(&self, state: Pending) {
         let ready = self.player.state.peek(|s| s.status == Status::Playing);
         if !ready {
             self.together.inner.pending.set(Some(state));
             return;
         }
         let (paused, speed) = self.player.state.peek(|s| (s.paused, s.speed));
-        let target = if state.paused {
-            state.position
-        } else {
-            state.position + state.received.elapsed().as_secs_f64() * state.speed
-        };
+        let target = state.position_now();
+        let state = state.playback;
         let local = self.player.precise_position().unwrap_or_else(|| self.player.position.get_untracked());
         let drift = target - local;
-        let _ = heartbeat;
         self.together.quietly(|| {
             if (state.speed - speed).abs() > 0.01 {
                 self.set_speed(state.speed);
@@ -831,22 +833,20 @@ impl App {
         if text.is_empty() || !self.together.connected() {
             return;
         }
-        self.together.send(json!({ "t": "chat", "text": text }));
+        self.together.send(&ClientMessage::Chat { text: text.to_owned() });
     }
 
     /// Changes the text of one of our own chat lines.
-    pub fn together_edit_chat(&self, mid: u64, text: &str) {
+    pub fn together_edit_chat(&self, mid: LineId, text: &str) {
         let text = text.trim();
-        if mid != 0 && !text.is_empty() {
-            self.together.send(json!({ "t": "chat_edit", "mid": mid, "text": text }));
+        if !text.is_empty() {
+            self.together.send(&ClientMessage::ChatEdit { mid, text: text.to_owned() });
         }
     }
 
     /// Deletes a chat line (our own; anyone's for the host and co-hosts).
-    pub fn together_delete_chat(&self, mid: u64) {
-        if mid != 0 {
-            self.together.send(json!({ "t": "chat_delete", "mid": mid }));
-        }
+    pub fn together_delete_chat(&self, mid: LineId) {
+        self.together.send(&ClientMessage::ChatDelete { mid });
     }
 
     // ------------------------------------------------------------ voice
@@ -858,7 +858,7 @@ impl App {
         }
         let net = together.inner.tx.clone();
         let outbox: crate::voice::Outbox = Box::new(move |frame| {
-            if let Some(tx) = net.lock().unwrap().as_ref() {
+            if let Some(tx) = net.hold().as_ref() {
                 let _ = tx.send(Out::Binary(frame));
             }
         });
@@ -868,31 +868,31 @@ impl App {
             .unwrap_or_default();
         let settings = self.profile.peek(|p| p.settings.voice);
         let session = std::sync::Arc::new(crate::voice::Voice::start(outbox, muted, deafened, settings));
-        *together.inner.voice.lock().unwrap() = Some(session);
+        *together.inner.voice.hold() = Some(session);
         together.state.write(|s| {
             s.voice = VoiceState { joined: true, ..VoiceState::default() };
         });
-        together.send(json!({ "t": "voice_join" }));
+        together.send(&ClientMessage::VoiceJoin);
         self.together_voice_tick();
     }
 
     /// Voice preferences changed: the running session picks them up.
     pub fn together_voice_settings(&self, settings: crate::voice_processing::VoiceSettings) {
         self.update_settings(|s| s.voice = settings);
-        if let Some(session) = self.together.inner.voice.lock().unwrap().as_ref() {
+        if let Some(session) = self.together.inner.voice.hold().as_ref() {
             session.set_settings(settings);
         }
     }
 
     pub fn together_voice_leave(&self) {
         if self.together.state.peek(|s| s.voice.joined) {
-            self.together.send(json!({ "t": "voice_leave" }));
+            self.together.send(&ClientMessage::VoiceLeave);
         }
         self.together_stop_voice();
     }
 
     fn together_stop_voice(&self) {
-        if let Some(session) = self.together.inner.voice.lock().unwrap().take() {
+        if let Some(session) = self.together.inner.voice.hold().take() {
             session.stop();
         }
         if self.together.state.peek(|s| s.voice != VoiceState::default()) {
@@ -934,7 +934,7 @@ impl App {
     fn together_set_voice(&self, muted: bool, deafened: bool) {
         let together = &self.together;
         let (mod_muted, mod_deafened) = self.together_moderation();
-        if let Some(session) = together.inner.voice.lock().unwrap().as_ref() {
+        if let Some(session) = together.inner.voice.hold().as_ref() {
             session.set_muted(muted || mod_muted);
             session.set_deafened(deafened || mod_deafened);
         }
@@ -942,25 +942,17 @@ impl App {
             s.voice.muted = muted;
             s.voice.deafened = deafened;
         });
-        together.send(json!({ "t": "voice_state", "muted": muted, "deafened": deafened }));
+        together.send(&ClientMessage::VoiceState { muted: Some(muted), deafened: Some(deafened) });
     }
 
     /// Host and co-hosts: mutes or deafens someone (or lifts it).
-    pub fn together_moderate(&self, id: u64, muted: Option<bool>, deafened: Option<bool>) {
-        let mut message = json!({ "t": "voice_mod", "id": id });
-        if let Some(muted) = muted {
-            message["muted"] = json!(muted);
-        }
-        if let Some(deafened) = deafened {
-            message["deafened"] = json!(deafened);
-        }
-        self.together.send(message);
+    pub fn together_moderate(&self, id: MemberId, muted: Option<bool>, deafened: Option<bool>) {
+        self.together.send(&ClientMessage::VoiceMod { id, muted, deafened });
     }
 
     /// While in voice: who is talking, five times a second.
     fn together_voice_tick(&self) {
-        let session = self.together.inner.voice.lock().unwrap().clone();
-        let Some(session) = session else { return };
+        let Some(session) = self.together.voice() else { return };
         let mut speaking = session.speaking();
         speaking.sort_unstable();
         let (talking, problem) = (session.talking(), session.problem());
@@ -994,21 +986,16 @@ impl App {
     /// Host and co-hosts: empties the chat for everyone in the room.
     pub fn together_clear_chat_everywhere(&self) {
         if self.together.state.peek(|s| s.role.controls()) {
-            self.together.send(json!({ "t": "clear_chat" }));
+            self.together.send(&ClientMessage::ClearChat);
         }
     }
 
-    pub fn together_set_role(&self, id: u64, role: Role) {
-        let role = match role {
-            Role::Host => "host",
-            Role::Cohost => "cohost",
-            Role::Viewer => "viewer",
-        };
-        self.together.send(json!({ "t": "role", "id": id, "role": role }));
+    pub fn together_set_role(&self, id: MemberId, role: Role) {
+        self.together.send(&ClientMessage::Role { id, role });
     }
 
-    pub fn together_kick(&self, id: u64) {
-        self.together.send(json!({ "t": "kick", "id": id }));
+    pub fn together_kick(&self, id: MemberId) {
+        self.together.send(&ClientMessage::Kick { id });
     }
 
     pub fn together_mark_read(&self) {
@@ -1041,9 +1028,17 @@ impl App {
         }
         together.inner.leader.set(true);
         together.inner.pending.set(None);
-        let media = json!(Media { stream: stream.clone(), meta: meta.cloned(), video: video.cloned() });
-        self.together_remember_media(&media);
-        together.send(json!({ "t": "media", "media": media }));
+        let shared = SharedMedia { stream: stream.clone(), meta: meta.cloned(), video: video.cloned() };
+        match shared.to_wire() {
+            Ok(media) => {
+                self.together_remember_media(Some(&media));
+                together.send(&ClientMessage::Media { media });
+            }
+            Err(error) => {
+                tracing::error!(%error, "Could not encode the video for the room");
+                self.notify("Could not share this video with the room");
+            }
+        }
     }
 
     fn together_share_current(&self) {
@@ -1072,24 +1067,19 @@ impl App {
         let (paused, speed, duration) = self.player.state.peek(|s| (s.paused, s.speed, s.duration));
         let position = self.player.precise_position().unwrap_or_else(|| self.player.position.get_untracked());
         self.together.inner.last_beat.set(Instant::now());
-        let message = json!({
-            "t": "state",
-            "position": position,
-            "paused": paused,
-            "speed": speed,
-            "duration": duration,
-            "hb": heartbeat,
-            "lat": self.together.inner.half_rtt.get(),
+        let playback = Playback { position, paused, speed, duration: Some(duration) }.sanitized();
+        self.together_set_clock(Pending::new(playback));
+        self.together.send(&ClientMessage::State {
+            playback,
+            heartbeat,
+            latency: self.together.inner.half_rtt.get(),
         });
-        if let Some(state) = parse_state(&message) {
-            self.together_set_clock(&message, state);
-        }
-        self.together.send(message);
     }
 
     /// Remembers the room's playback position (for the room page).
-    fn together_set_clock(&self, message: &Value, state: Pending) {
-        let duration = message["duration"].as_f64().filter(|d| d.is_finite() && *d > 0.0);
+    fn together_set_clock(&self, state: Pending) {
+        let Pending { playback: state, received } = state;
+        let duration = state.duration;
         let changed = self.together.state.peek(|s| match &s.clock {
             Some(old) => old.paused != state.paused || (old.now() - state.position).abs() > 1.5 || duration.is_some() != old.duration.is_some(),
             None => true,
@@ -1099,7 +1089,7 @@ impl App {
             paused: state.paused,
             speed: state.speed,
             duration: duration.or_else(|| self.together.state.peek(|s| s.clock.and_then(|c| c.duration))),
-            at: state.received,
+            at: received,
         };
         // Heartbeats only move the clock along: no rebuild for those.
         if changed {
@@ -1116,7 +1106,7 @@ impl App {
             return;
         }
         if let Some(pending) = together.inner.pending.take() {
-            self.together_apply_state(pending, false);
+            self.together_apply_state(pending);
         } else if together.inner.leader.get() {
             self.together_send_state(false);
         }
@@ -1129,7 +1119,7 @@ impl App {
             return;
         }
         if together.inner.was_stalled.replace(stalled) != stalled {
-            together.send(json!({ "t": "buffering", "on": stalled }));
+            together.send(&ClientMessage::Buffering { on: stalled });
         }
         // Latency probe, one in flight at a time (a lost one expires).
         let probe_due = match together.inner.ping_sent.get() {
@@ -1139,7 +1129,7 @@ impl App {
         if probe_due {
             together.inner.last_probe.set(Instant::now());
             together.inner.ping_sent.set(Some(Instant::now()));
-            together.send(json!({ "t": "ping" }));
+            together.send(&ClientMessage::Ping);
         }
         let playing = self.player.state.peek(|s| s.status == Status::Playing);
         if together.inner.leader.get()
@@ -1158,48 +1148,34 @@ impl App {
     }
 }
 
-fn members(value: &Value) -> Vec<Member> {
-    value
-        .as_array()
-        .map(|list| {
-            list.iter()
-                .map(|m| Member {
-                    id: m["id"].as_u64().unwrap_or(0),
-                    name: m["name"].as_str().unwrap_or("Guest").to_owned(),
-                    role: Role::parse(&m["role"]),
-                    in_voice: m["voice"].as_bool().unwrap_or(false),
-                    muted: m["muted"].as_bool().unwrap_or(false),
-                    deafened: m["deafened"].as_bool().unwrap_or(false),
-                    mod_muted: m["mod_muted"].as_bool().unwrap_or(false),
-                    mod_deafened: m["mod_deafened"].as_bool().unwrap_or(false),
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn chat_line(value: &Value, me: u64) -> ChatLine {
-    let notice = value["t"].as_str() == Some("notice");
-    ChatLine {
-        from: (!notice).then(|| value["from"].as_str().unwrap_or("Guest").to_owned()),
-        role: Role::parse(&value["role"]),
-        text: value["text"].as_str().unwrap_or_default().to_owned(),
-        at: value["at"].as_u64().unwrap_or(0),
-        received: Instant::now(),
-        // History says whose lines are ours (our id changes on reconnect).
-        mine: !notice && (value["mine"].as_bool() == Some(true) || value["id"].as_u64() == Some(me)),
-        mid: value["mid"].as_u64().unwrap_or(0),
-        edited: value["edited"].as_bool().unwrap_or(false),
+impl ChatLine {
+    fn new(line: HistoryLine, me: MemberId) -> Option<Self> {
+        match line {
+            HistoryLine::Chat(chat) => Some(Self {
+                // History says whose lines are ours (our id changes on
+                // reconnect).
+                mine: chat.mine || chat.id == me,
+                from: Some(chat.from),
+                role: chat.role,
+                text: chat.text,
+                at: chat.at,
+                received: Instant::now(),
+                mid: chat.mid,
+                edited: chat.edited,
+            }),
+            HistoryLine::Notice(notice) => Some(Self {
+                from: None,
+                role: Role::default(),
+                text: notice.text,
+                at: notice.at,
+                received: Instant::now(),
+                mine: false,
+                mid: notice.mid,
+                edited: false,
+            }),
+            HistoryLine::Unknown => None,
+        }
     }
-}
-
-fn parse_state(value: &Value) -> Option<Pending> {
-    Some(Pending {
-        position: value["position"].as_f64()?,
-        paused: value["paused"].as_bool().unwrap_or(true),
-        speed: value["speed"].as_f64().unwrap_or(1.0),
-        received: Instant::now(),
-    })
 }
 
 /// Opens the WebSocket; `wss://` checks the certificate against the usual
@@ -1208,14 +1184,13 @@ async fn connect(
     url: &str,
 ) -> Result<
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    String,
+    ConnectError,
 > {
     use std::sync::Arc;
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
+        .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth();
     let config = Arc::new(config);
@@ -1226,13 +1201,13 @@ async fn connect(
         let connector = tokio_tungstenite::Connector::Rustls(config.clone());
         match tokio_tungstenite::connect_async_tls_with_config(url, None, true, Some(connector)).await {
             Ok((socket, _)) => return Ok(socket),
-            Err(tokio_tungstenite::tungstenite::Error::Http(response))
+            Err(tungstenite::Error::Http(response))
                 if matches!(response.status().as_u16(), 502..=504) && attempt < WAKE_RETRIES =>
             {
                 attempt += 1;
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(Box::new(error).into()),
         }
     }
 }

@@ -12,16 +12,24 @@
 //! other voices is cancelled, background noise suppressed and the level
 //! evened out. A voice gate then sends nothing while it's quiet.
 
+use spoutpeak_protocol::room::MemberId;
 use std::collections::{HashMap, VecDeque};
+use std::num::NonZero;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::error::Cause;
+use crate::util::{Hold, background};
 use crate::voice_processing::{BLOCK, Processor, TapWriter, VoiceSettings};
 
 /// Opus works at 48 kHz; one frame is 20 ms.
 pub const RATE: u32 = 48_000;
 const FRAME: usize = 960;
+const MIX_RATE: rodio::SampleRate = NonZero::new(RATE).unwrap();
+const MONO: rodio::ChannelCount = NonZero::new(1).unwrap();
+/// Largest Opus packet sent.
+const MAX_PACKET: usize = 1500;
 /// Speech bitrate: clear voice at a few KB/s.
 const BITRATE: i32 = 24_000;
 /// Keep sending this long after speech stops, so word endings aren't cut.
@@ -34,6 +42,28 @@ const MAX_BUFFER: usize = RATE as usize * 3 / 10;
 const MAX_CONCEAL: u16 = 4;
 /// A speaker counts as talking this long after their last frame.
 const SPEAKING: Duration = Duration::from_millis(300);
+
+/// Why a sound device can't be used.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum DeviceError {
+    #[error("no microphone found")]
+    NoMicrophone,
+    #[error("unsupported microphone format {0:?}")]
+    Format(cpal::SampleFormat),
+    #[error("{0}")]
+    Device(Cause),
+    #[error("could not start the voice encoder: {0}")]
+    Encoder(Cause),
+}
+
+/// What keeps voice chat from working, for the UI.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum VoiceProblem {
+    #[error("Microphone: {0}")]
+    Microphone(#[source] DeviceError),
+    #[error("Speakers: {0}")]
+    Speakers(#[source] DeviceError),
+}
 
 /// Where encoded frames go: the room connection.
 pub type Outbox = Box<dyn Fn(Vec<u8>) + Send + Sync>;
@@ -55,7 +85,7 @@ struct Shared {
     seq: AtomicU16,
     outbox: Outbox,
     /// The last microphone / speaker problem, for the UI.
-    problem: Mutex<Option<String>>,
+    problem: Mutex<Option<VoiceProblem>>,
     /// Echo / noise / gain / gate preferences; read by the capture thread.
     settings: Mutex<VoiceSettings>,
 }
@@ -80,7 +110,7 @@ impl Voice {
             settings: Mutex::new(settings),
         });
         let thread = shared.clone();
-        let _ = std::thread::Builder::new().name("voice".into()).spawn(move || run(thread));
+        background("voice", move || run(thread));
         Self { shared }
     }
 
@@ -91,7 +121,7 @@ impl Voice {
     /// New echo / noise / gain / gate preferences, applied from the next
     /// 10 ms of microphone audio.
     pub fn set_settings(&self, settings: VoiceSettings) {
-        *self.shared.settings.lock().unwrap() = settings;
+        *self.shared.settings.hold() = settings;
     }
 
     pub fn set_muted(&self, muted: bool) {
@@ -104,20 +134,20 @@ impl Voice {
     pub fn set_deafened(&self, deafened: bool) {
         self.shared.deafened.store(deafened, Ordering::Relaxed);
         if deafened {
-            self.shared.speakers.lock().unwrap().clear();
+            self.shared.speakers.hold().clear();
         }
     }
 
     /// A relayed frame: `[sender id: u32 LE][seq: u16 LE][Opus packet]`.
     /// Called on the network thread.
     pub fn receive(&self, frame: &[u8]) {
-        if frame.len() < 7 || self.shared.deafened.load(Ordering::Relaxed) {
+        let Some((id, rest)) = frame.split_first_chunk() else { return };
+        let Some((seq, packet)) = rest.split_first_chunk() else { return };
+        if packet.is_empty() || self.shared.deafened.load(Ordering::Relaxed) {
             return;
         }
-        let id = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
-        let seq = u16::from_le_bytes([frame[4], frame[5]]);
-        let packet = &frame[6..];
-        let mut speakers = self.shared.speakers.lock().unwrap();
+        let (id, seq) = (u32::from_le_bytes(*id), u16::from_le_bytes(*seq));
+        let mut speakers = self.shared.speakers.hold();
         let speaker = match speakers.entry(id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -131,7 +161,15 @@ impl Voice {
                 })
             }
         };
+        // Room for the longest packet Opus allows, 120 ms.
         let mut pcm = [0f32; FRAME * 6];
+        let mut play = |speaker: &mut Speaker, packet: &[u8], samples: usize, fec: bool| {
+            if let Some(room) = pcm.get_mut(..samples)
+                && let Ok(decoded) = speaker.decoder.decode_float(packet, room, fec)
+            {
+                speaker.queue.extend(room.iter().take(decoded));
+            }
+        };
         if let Some(last) = speaker.last_seq {
             let step = seq.wrapping_sub(last);
             // A duplicate or a late, reordered frame: too late to play.
@@ -145,30 +183,25 @@ impl Voice {
                 for missing in 0..lost {
                     let fec = missing + 1 == lost;
                     let input: &[u8] = if fec { packet } else { &[] };
-                    if let Ok(n) = speaker.decoder.decode_float(input, &mut pcm[..FRAME], fec) {
-                        speaker.queue.extend(&pcm[..n]);
-                    }
+                    play(speaker, input, FRAME, fec);
                 }
             }
         }
         speaker.last_seq = Some(seq);
         speaker.heard = Instant::now();
-        if let Ok(n) = speaker.decoder.decode_float(packet, &mut pcm, false) {
-            speaker.queue.extend(&pcm[..n]);
-        }
+        play(speaker, packet, FRAME * 6, false);
         let excess = speaker.queue.len().saturating_sub(MAX_BUFFER);
         speaker.queue.drain(..excess);
     }
 
     /// Room ids of the people talking right now.
-    pub fn speaking(&self) -> Vec<u64> {
+    pub fn speaking(&self) -> Vec<MemberId> {
         self.shared
             .speakers
-            .lock()
-            .unwrap()
+            .hold()
             .iter()
             .filter(|(_, s)| s.heard.elapsed() < SPEAKING)
-            .map(|(id, _)| u64::from(*id))
+            .map(|(id, _)| MemberId(u64::from(*id)))
             .collect()
     }
 
@@ -177,8 +210,8 @@ impl Voice {
         self.shared.talking.load(Ordering::Relaxed)
     }
 
-    pub fn problem(&self) -> Option<String> {
-        self.shared.problem.lock().unwrap().clone()
+    pub fn problem(&self) -> Option<VoiceProblem> {
+        self.shared.problem.hold().clone()
     }
 }
 
@@ -200,19 +233,19 @@ fn run(shared: Arc<Shared>) {
         tracing::warn!(%problem, "Microphone unavailable");
     }
     let problem = match (&input, &output) {
-        (Err(problem), _) => Some(format!("Microphone: {problem}")),
-        (_, Err(problem)) => Some(format!("Speakers: {problem}")),
+        (Err(error), _) => Some(VoiceProblem::Microphone(error.clone())),
+        (_, Err(error)) => Some(VoiceProblem::Speakers(error.clone())),
         _ => None,
     };
-    *shared.problem.lock().unwrap() = problem;
+    *shared.problem.hold() = problem;
     while shared.running.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(100));
     }
     // The streams stop as they drop here.
 }
 
-fn start_output(shared: &Arc<Shared>) -> Result<rodio::MixerDeviceSink, String> {
-    let mut output = rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| e.to_string())?;
+fn start_output(shared: &Arc<Shared>) -> Result<rodio::MixerDeviceSink, DeviceError> {
+    let mut output = rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| DeviceError::Device(Cause::new(e)))?;
     output.log_on_drop(false);
     output.mixer().add(Mix::new(shared.clone()));
     Ok(output)
@@ -241,7 +274,7 @@ impl Mix {
         if self.shared.deafened.load(Ordering::Relaxed) {
             return;
         }
-        let mut speakers = self.shared.speakers.lock().unwrap();
+        let mut speakers = self.shared.speakers.hold();
         speakers.retain(|_, s| s.heard.elapsed() < Duration::from_secs(30));
         for speaker in speakers.values_mut() {
             if !speaker.playing && speaker.queue.len() >= PREBUFFER {
@@ -250,7 +283,7 @@ impl Mix {
             if !speaker.playing {
                 continue;
             }
-            for slot in self.buffer.iter_mut() {
+            for slot in &mut self.buffer {
                 match speaker.queue.pop_front() {
                     Some(sample) => *slot += sample,
                     None => {
@@ -276,8 +309,8 @@ impl Iterator for Mix {
         if self.cursor >= self.buffer.len() {
             self.refill();
         }
+        let sample = self.buffer.get(self.cursor).copied().unwrap_or(0.0);
         self.cursor += 1;
-        let sample = self.buffer[self.cursor - 1];
         self.tap.sample(sample);
         Some(sample)
     }
@@ -288,10 +321,10 @@ impl rodio::Source for Mix {
         None
     }
     fn channels(&self) -> rodio::ChannelCount {
-        rodio::ChannelCount::new(1).unwrap()
+        MONO
     }
     fn sample_rate(&self) -> rodio::SampleRate {
-        rodio::SampleRate::new(RATE).unwrap()
+        MIX_RATE
     }
     fn total_duration(&self) -> Option<Duration> {
         None
@@ -311,7 +344,6 @@ struct Capture {
     last: f32,
     frame: Vec<f32>,
     loud_until: Option<Instant>,
-    packet: Vec<u8>,
     /// Echo cancellation, noise suppression and gain control.
     processor: Processor,
 }
@@ -344,7 +376,7 @@ impl Capture {
 
     fn send_frame(&mut self) {
         let shared = &self.shared;
-        let settings = *shared.settings.lock().unwrap();
+        let settings = *shared.settings.hold();
         self.processor.apply(settings);
         // Cleaned before the gate, so noise and echo don't open it.
         let (blocks, _) = self.frame.as_chunks_mut::<BLOCK>();
@@ -361,25 +393,24 @@ impl Capture {
         shared.talking.store(open && !silent, Ordering::Relaxed);
         if open && !silent {
             let seq = shared.seq.fetch_add(1, Ordering::Relaxed);
-            self.packet.resize(2 + 1500, 0);
-            self.packet[..2].copy_from_slice(&seq.to_le_bytes());
-            if let Ok(n) = self.encoder.encode_float(&self.frame, &mut self.packet[2..]) {
-                self.packet.truncate(2 + n);
-                (shared.outbox)(self.packet.clone());
+            if let Ok(packet) = self.encoder.encode_vec_float(&self.frame, MAX_PACKET) {
+                (shared.outbox)([seq.to_le_bytes().as_slice(), &packet].concat());
             }
         }
         self.frame.clear();
     }
 }
 
-fn start_input(shared: &Arc<Shared>) -> Result<cpal::Stream, String> {
+fn start_input(shared: &Arc<Shared>) -> Result<cpal::Stream, DeviceError> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    let device = cpal::default_host().default_input_device().ok_or("no microphone found")?;
-    let supported = device.default_input_config().map_err(|e| e.to_string())?;
+    let device = cpal::default_host().default_input_device().ok_or(DeviceError::NoMicrophone)?;
+    let failed = |error: cpal::Error| DeviceError::Device(Cause::new(error));
+    let supported = device.default_input_config().map_err(failed)?;
     let config = supported.config();
-    let processor = Processor::new(*shared.settings.lock().unwrap());
+    let processor = Processor::new(*shared.settings.hold());
     let mut encoder =
-        opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip).map_err(|e| e.to_string())?;
+        opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip)
+            .map_err(|e| DeviceError::Encoder(Cause::new(e)))?;
     let _ = encoder.set_bitrate(opus::Bitrate::Bits(BITRATE));
     let _ = encoder.set_inband_fec(true);
     let _ = encoder.set_packet_loss_perc(5);
@@ -392,19 +423,18 @@ fn start_input(shared: &Arc<Shared>) -> Result<cpal::Stream, String> {
         last: 0.0,
         frame: Vec::with_capacity(FRAME),
         loud_until: None,
-        packet: Vec::new(),
         processor,
     }));
     let problem = shared.clone();
     let on_error = move |error: cpal::Error| {
-        *problem.problem.lock().unwrap() = Some(format!("Microphone: {error}"));
+        *problem.problem.hold() = Some(VoiceProblem::Microphone(DeviceError::Device(Cause::new(error))));
     };
     macro_rules! stream {
         ($t:ty, $to_f32:expr) => {{
             let capture = capture.clone();
             device.build_input_stream::<$t, _, _>(
                 config,
-                move |data: &[$t], _| capture.lock().unwrap().push(data.iter().map($to_f32)),
+                move |data: &[$t], _| capture.hold().push(data.iter().map($to_f32)),
                 on_error,
                 None,
             )
@@ -415,10 +445,10 @@ fn start_input(shared: &Arc<Shared>) -> Result<cpal::Stream, String> {
         cpal::SampleFormat::I16 => stream!(i16, |s: &i16| f32::from(*s) / 32768.0),
         cpal::SampleFormat::U16 => stream!(u16, |s: &u16| (f32::from(*s) - 32768.0) / 32768.0),
         cpal::SampleFormat::I32 => stream!(i32, |s: &i32| *s as f32 / 2_147_483_648.0),
-        other => return Err(format!("unsupported microphone format {other:?}")),
+        other => return Err(DeviceError::Format(other)),
     }
-    .map_err(|e| e.to_string())?;
-    stream.play().map_err(|e| e.to_string())?;
+    .map_err(failed)?;
+    stream.play().map_err(failed)?;
     Ok(stream)
 }
 
@@ -434,7 +464,7 @@ mod tests {
             running: AtomicBool::new(true),
             talking: AtomicBool::new(false),
             seq: AtomicU16::new(0),
-            outbox: Box::new(move |packet| out.lock().unwrap().push(packet)),
+            outbox: Box::new(move |packet| out.hold().push(packet)),
             problem: Mutex::new(None),
             // Raw signal: these tests check framing, not cleaning.
             settings: Mutex::new(VoiceSettings {
@@ -456,8 +486,7 @@ mod tests {
             last: 0.0,
             frame: Vec::new(),
             loud_until: None,
-            packet: Vec::new(),
-            processor: Processor::new(*shared.settings.lock().unwrap()),
+            processor: Processor::new(*shared.settings.hold()),
         }
     }
 
@@ -477,9 +506,9 @@ mod tests {
         let shared = silent_shared(out.clone());
         let mut capture = capture(&shared, RATE, 1);
         capture.push(vec![0.0; RATE as usize].into_iter());
-        assert!(out.lock().unwrap().is_empty(), "silence sent");
+        assert!(out.hold().is_empty(), "silence sent");
         capture.push(tone(RATE, 0.2, 1).into_iter());
-        let sent = out.lock().unwrap().len();
+        let sent = out.hold().len();
         assert!((9..=10).contains(&sent), "{sent} frames for 200 ms");
     }
 
@@ -490,7 +519,7 @@ mod tests {
         // One second of 44.1 kHz stereo is 50 frames of 48 kHz mono.
         let mut capture = capture(&shared, 44_100, 2);
         capture.push(tone(44_100, 1.0, 2).into_iter());
-        let sent = out.lock().unwrap().len();
+        let sent = out.hold().len();
         assert!((49..=50).contains(&sent), "{sent}");
     }
 
@@ -501,7 +530,7 @@ mod tests {
         shared.muted.store(true, Ordering::Relaxed);
         let mut capture = capture(&shared, RATE, 1);
         capture.push(tone(RATE, 0.5, 1).into_iter());
-        assert!(out.lock().unwrap().is_empty());
+        assert!(out.hold().is_empty());
     }
 
     #[test]
@@ -511,12 +540,12 @@ mod tests {
         let mut capture = capture(&shared, RATE, 1);
         capture.push(tone(RATE, 0.2, 1).into_iter());
         let voice = Voice { shared: silent_shared(Arc::new(Mutex::new(Vec::new()))) };
-        for packet in out.lock().unwrap().iter() {
+        for packet in out.hold().iter() {
             let mut frame = 9u32.to_le_bytes().to_vec();
             frame.extend_from_slice(packet);
             voice.receive(&frame);
         }
-        assert_eq!(voice.speaking(), vec![9]);
+        assert_eq!(voice.speaking(), [MemberId(9)]);
         let mut mix = Mix::new(voice.shared.clone());
         let loud = (0..FRAME * 6).filter_map(|_| mix.next()).filter(|s| s.abs() > 0.05).count();
         assert!(loud > FRAME, "decoded audio plays ({loud} loud samples)");

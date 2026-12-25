@@ -7,6 +7,26 @@ publish = false
 
 # Its own workspace: built on its own (and in Docker) without the app.
 [workspace]
+members = ["protocol"]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+# No panics outside tests (`clippy.toml` allows them there).
+[workspace.lints.clippy]
+expect_used = "deny"
+get_unwrap = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+string_slice = "deny"
+todo = "deny"
+unchecked_time_subtraction = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
 
 [[bin]]
 name = "watch-server"
@@ -22,8 +42,12 @@ argon2 = "0.6.0"
 getrandom = "0.4.3"
 sha2 = "0.11.1"
 base64 = "0.23.1"
-serde = { version = "1", features = ["derive"] }
+thiserror = "2.0.18"
+spoutpeak-protocol = { path = "protocol" }
 refinery = { version = "0.10.0", default-features = false, features = ["tokio-postgres"] }
+
+[lints]
+workspace = true
 
 [profile.release]
 opt-level = 3

@@ -2,7 +2,7 @@
 # Run from the repo root: pwsh installer\fetch-ffmpeg.ps1
 $ErrorActionPreference = 'Stop'
 
-$name = 'ffmpeg-n9.0-latest-win64-lgpl-shared-9.0'
+$name = 'ffmpeg-n9.1-latest-win64-lgpl-shared-9.1'
 $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$name.zip"
 $root = Split-Path $PSScriptRoot -Parent
 $dest = Join-Path $root 'vendor\ffmpeg'

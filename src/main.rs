@@ -11,6 +11,7 @@ mod convert;
 mod devtools;
 mod diagnostics;
 mod downloads;
+mod error;
 mod images;
 mod player;
 mod state;
@@ -30,13 +31,28 @@ mod window;
 mod text_tests;
 
 use incular::prelude::*;
+use std::io::Write;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// Why the app could not start or had to stop.
+#[derive(Debug, thiserror::Error)]
+enum AppError {
+    #[error("could not open the logs: {0}")]
+    Open(#[from] std::io::Error),
+    #[error("could not export diagnostics: {0}")]
+    Report(#[from] diagnostics::ReportError),
+    #[error("could not create the window: {0}")]
+    Window(#[from] incular::runtime::WindowError),
+    /// Each platform's event loop has an error type of its own.
+    #[error("the window failed: {0}")]
+    EventLoop(error::Cause),
+    #[cfg(all(debug_assertions, windows))]
+    #[error("native crash self-test unexpectedly returned")]
+    SelfTest,
+}
+
+fn main() -> std::process::ExitCode {
     let diagnostics = diagnostics::init();
     let result = run();
-    if let Err(error) = &result {
-        tracing::error!(error = %error, "Application exited with an error");
-    }
     // Android keeps running after `main` returns (see `run`); the session
     // stays open until the process dies.
     if let Some(diagnostics) = diagnostics
@@ -44,25 +60,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         diagnostics.finish(result.is_ok());
     }
-    result
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(%error, "Application exited with an error");
+            let _ = writeln!(std::io::stderr(), "Spoutpeak: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+fn run() -> Result<(), AppError> {
     match std::env::args().nth(1).as_deref() {
-        Some("--open-logs") => return open::that(diagnostics::directory()).map_err(Into::into),
+        Some("--open-logs") => return Ok(open::that(diagnostics::directory())?),
         Some("--export-diagnostics") => {
             let report = diagnostics::export_report()?;
-            println!("{}", report.display());
+            let _ = writeln!(std::io::stdout(), "{}", report.display());
             if let Some(parent) = report.parent() { open::that(parent)?; }
             return Ok(());
         }
         #[cfg(debug_assertions)]
+        #[expect(clippy::panic, reason = "tests the panic report")]
         Some("--diagnostics-test-panic") => panic!("diagnostics panic self-test"),
         #[cfg(all(debug_assertions, windows))]
-        Some("--diagnostics-test-native-crash") => unsafe {
-            windows::Win32::System::Diagnostics::Debug::RaiseException(0xE0000001, 1, None);
-            return Err("native crash self-test unexpectedly returned".into());
-        },
+        Some("--diagnostics-test-native-crash") => {
+            // SAFETY: raising an exception takes no pointers here; ending the
+            // process is the point.
+            unsafe {
+                windows::Win32::System::Diagnostics::Debug::RaiseException(0xE0000001, 1, None);
+            }
+            return Err(AppError::SelfTest);
+        }
         _ => {}
     }
     tracing::info!("Loading profile and creating application state");
@@ -115,9 +143,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .into_iter()
         .next()
         .and_then(|id| application.window_handle(id));
-    if std::env::var_os("SPOUTPEAK_DEBUG").is_some() {
-        eprintln!("[window] handle available: {}", main_window.is_some());
-    }
+    tracing::debug!(available = main_window.is_some(), "Main window handle");
     state::with_app(|app| *app.player.window.borrow_mut() = main_window);
 
     devtools::start(application.simulation());
@@ -126,11 +152,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // On Android `incular::run` hands the application to the activity and
     // returns at once: the app is just starting, so there is nothing to stop.
     if cfg!(target_os = "android") {
-        return result.map_err(Into::into);
+        return result.map_err(|error| AppError::EventLoop(error::Cause::new(error)));
     }
     tracing::info!(success = result.is_ok(), "Application event loop stopped");
     // Native close requests (including Alt+F4) must release playback before
     // Windows begins destroying this thread's local application state.
     state::with_app(|app| { app.ai.cancel(); app.stop_playback(); });
-    result.map_err(Into::into)
+    result.map_err(|error| AppError::EventLoop(error::Cause::new(error)))
 }

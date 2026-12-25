@@ -139,7 +139,7 @@ fn info_pane(app: &App, meta: &Meta, loading: bool, failure: Option<&str>) -> Wi
         let app = app.clone();
         actions.push(super::tooltip::tooltip(
             "View artwork",
-            Widget::from(small_icon_button(icons::maximize(), None, Tone::Glass, move || { app.artwork_view.set(Some(art.clone())); }))
+            small_icon_button(icons::maximize(), None, Tone::Glass, move || { app.artwork_view.set(Some(art.clone())); })
                 .accessibility_label("View artwork"),
         ));
     }
@@ -760,10 +760,10 @@ fn episodes_pane(app: &App, meta: &Meta, season: Option<u32>) -> Widget {
                 hgap(8.0),
                 super::tooltip::tooltip(
                     tip,
-                    Widget::from(side_button(
+                    side_button(
                         icon(icons::check_circle(), 20.0, if watched { GOOD } else { Color::rgba(255, 255, 255, 70) }),
                         move || mark.toggle_video_watched(&marked_meta, &video_id),
-                    ))
+                    )
                     .accessibility_label(tip),
                 ),
             ])
@@ -915,8 +915,9 @@ fn season_dropdown(app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32
         PANEL_INNER - 20.0,
         move |query| {
             // Enter picks the first match.
-            if let Some(&first) = matching(&submit_entries, &query).first() {
-                submit_app.select_season(submit_entries[first].number);
+            let first = matching(&submit_entries, &query).first().and_then(|&first| submit_entries.get(first));
+            if let Some(first) = first {
+                submit_app.select_season(first.number);
             }
         },
     )
@@ -946,7 +947,9 @@ fn season_dropdown(app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32
                 .child(smooth(
                     &controller,
                     ListView::builder(count, move |index| {
-                        let entry = &entries[found[index]];
+                        let Some(entry) = found.get(index).and_then(|&found| entries.get(found)) else {
+                            return SizedBox::shrink().into();
+                        };
                         season_option(&app, entry, Some(entry.number) == current)
                     })
                     .item_extent(PICKER_ROW)
@@ -1032,7 +1035,7 @@ pub fn screen(app: &App) -> Widget {
     });
     let (meta, loading, failure) = match &state {
         Load::Ready(meta) => (meta.clone(), false, None),
-        Load::Failed(error) => (preview.unwrap_or_default(), false, Some(error.clone())),
+        Load::Failed(error) => (preview.unwrap_or_default(), false, Some(error.to_string())),
         _ => (preview.unwrap_or_default(), true, None),
     };
     let is_series = meta.videos.len() > 1;

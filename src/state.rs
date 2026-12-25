@@ -6,8 +6,9 @@
 
 use crate::player::PlayerUi;
 use crate::store::{self, Profile};
-use crate::addons::{self, CatalogRef};
+use crate::addons::{self, AddonError, CatalogRef};
 use crate::addons::types::*;
+use crate::util::{Hold, background};
 use incular::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -53,7 +54,7 @@ pub fn with_app(call: impl FnOnce(&App)) {
 /// claiming success if the desktop clipboard is temporarily unavailable.
 pub fn copy_text(text: String, success: String) {
     let Some(bridge) = BRIDGE.get() else { return };
-    let dispatcher = bridge.ui.lock().expect("ui dispatcher").clone();
+    let dispatcher = bridge.ui.hold().clone();
     dispatcher.dispatch(move |runtime| {
         let result = runtime.write_clipboard(DataTransfer::plain_text(text));
         with_app(|app| match result {
@@ -67,7 +68,7 @@ pub fn copy_text(text: String, success: String) {
 /// Runs `callback` on the UI thread. Callable from any thread.
 pub fn ui(callback: impl FnOnce(&App) + Send + 'static) {
     let Some(bridge) = BRIDGE.get() else { return };
-    let dispatcher = bridge.ui.lock().expect("ui dispatcher").clone();
+    let dispatcher = bridge.ui.hold().clone();
     dispatcher.dispatch(move |_runtime| {
         let app = APP.with(|slot| slot.borrow().clone());
         if let Some(app) = app {
@@ -79,7 +80,7 @@ pub fn ui(callback: impl FnOnce(&App) + Send + 'static) {
 /// Hands `callback` the window handle, which only the running runtime knows.
 pub fn with_window(callback: impl FnOnce(&App, Option<WindowHandle>) + Send + 'static) {
     let Some(bridge) = BRIDGE.get() else { return };
-    let dispatcher = bridge.ui.lock().expect("ui dispatcher").clone();
+    let dispatcher = bridge.ui.hold().clone();
     dispatcher.dispatch(move |runtime| {
         let window = runtime.window_handle();
         let app = APP.with(|slot| slot.borrow().clone());
@@ -159,10 +160,20 @@ pub enum Load<T> {
     Idle,
     Loading,
     Ready(T),
-    Failed(String),
+    Failed(AddonError),
 }
 
 // ------------------------------------------------------------------- model
+
+/// How far a video has been watched.
+#[derive(Clone, Copy, Debug)]
+pub struct WatchProgress {
+    pub position_ms: f64,
+    pub duration_ms: f64,
+    /// Watched since the last report.
+    pub watched_ms: f64,
+    pub ended: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -440,7 +451,7 @@ pub struct DiscoverState {
     pub items: Vec<Meta>,
     pub loading: bool,
     pub exhausted: bool,
-    pub error: Option<String>,
+    pub error: Option<AddonError>,
     pub generation: u64,
 }
 
@@ -651,7 +662,7 @@ impl Controllers {
         self.rows
             .borrow_mut()
             .entry(key.to_owned())
-            .or_insert_with(ScrollController::new)
+            .or_default()
             .clone()
     }
 }
@@ -786,7 +797,7 @@ impl App {
         self.downloads.peek(|list| crate::downloads::clean_staging(list));
         self.resume_interrupted_downloads();
         // Find the video encoder off the UI thread (it test-encodes a clip).
-        std::thread::spawn(|| {
+        background("encoder-search", || {
             let _ = crate::convert::encoder();
         });
     }
@@ -823,9 +834,6 @@ impl App {
 
     pub fn go(&self, route: Route) {
         tracing::info!(?route, "Navigating");
-        if std::env::var_os("SPOUTPEAK_DEBUG").is_some() {
-            eprintln!("[nav] go {route:?}");
-        }
         self.leave_player_if_needed();
         self.route.set(vec![route]);
         self.controllers.focus.request_focus();
@@ -1224,8 +1232,8 @@ impl App {
             *self.search_feed.borrow_mut() = Load::Loading;
             spawn(crate::suggest::load(), |app, entries| {
                 *app.search_feed.borrow_mut() = match entries {
-                    Some(entries) => Load::Ready(Rc::new(entries)),
-                    None => Load::Failed("unavailable".into()),
+                    Ok(entries) => Load::Ready(Rc::new(entries)),
+                    Err(error) => Load::Failed(error),
                 };
                 app.refresh_suggestions(&app.controllers.search.text());
             });
@@ -1392,7 +1400,7 @@ impl App {
         );
     }
 
-    fn detail_loaded(&self, generation: u64, result: Result<Meta, String>) {
+    fn detail_loaded(&self, generation: u64, result: Result<Meta, AddonError>) {
         if self.detail.peek(|d| d.generation) != generation {
             return;
         }
@@ -1752,29 +1760,17 @@ impl App {
         }
     }
 
-    pub fn dismiss_continue_watching(&self, id: &str) {
-        let now = now_iso();
-        self.library.write(|library| {
-            if let Some(item) = library.get_mut(id) {
-                item.state.time_offset = 0.0;
-                item.mtime = Some(now);
-            }
-        });
-        self.library.peek(store::save_library);
-    }
 
     /// Records playback progress. `ended` advances series to `next`.
     pub fn record_progress(
         &self,
         meta: &Meta,
         video_id: &str,
-        position_ms: f64,
-        duration_ms: f64,
-        watched_delta_ms: f64,
-        ended: bool,
+        progress: WatchProgress,
         next: Option<&Video>,
         push: bool,
     ) {
+        let WatchProgress { position_ms, duration_ms, watched_ms: watched_delta_ms, ended } = progress;
         let id = meta.id().to_owned();
         if id.is_empty() {
             return;

@@ -86,7 +86,8 @@ fn ensure_running() {
     MOTION.with(|m| {
         if !m.ticker.is_active() {
             m.last_step.set(None);
-            let _ = m.ticker.start();
+            // Runs until stopped; nobody waits for its end.
+            drop(m.ticker.start());
         }
     });
 }
@@ -111,7 +112,8 @@ fn step(now: Instant) {
         if (controller.offset() - glide.written).abs() > 1.0 {
             return false;
         }
-        let max = controller.max_offset();
+        // `clamp` panics on a negative or missing maximum.
+        let max = controller.max_offset().max(0.0);
         glide.target = glide.target.clamp(0.0, max);
         // Critically damped spring, solved exactly over `dt`:
         // x(t) = (x0 + (v0 + w x0) t) e^(-w t).
@@ -164,7 +166,7 @@ fn can_glide(controller: &ScrollController, delta: f32) -> bool {
             .find(|g| g.controller == *controller)
             .map_or_else(|| controller.offset(), |g| g.target)
     });
-    ((from + delta).clamp(0.0, controller.max_offset()) - from).abs() >= 0.01
+    ((from + delta).clamp(0.0, controller.max_offset().max(0.0)) - from).abs() >= 0.01
 }
 
 /// Glides `controller` by `delta` (added to any glide already in flight, so
@@ -177,18 +179,18 @@ pub fn glide_by(controller: &ScrollController, delta: f32, feel: Feel) -> bool {
     if reduced_motion() {
         return controller.scroll_by(delta);
     }
-    let max = controller.max_offset();
+    // `clamp` panics on a negative or missing maximum.
+        let max = controller.max_offset().max(0.0);
     let started = MOTION.with(|m| {
         let mut glides = m.glides.borrow_mut();
-        let existing = glides.iter().position(|g| g.controller == *controller);
-        let from = existing.map_or_else(|| controller.offset(), |i| glides[i].target);
+        let existing = glides.iter_mut().find(|g| g.controller == *controller);
+        let from = existing.as_ref().map_or_else(|| controller.offset(), |glide| glide.target);
         let target = (from + delta).clamp(0.0, max);
         if (target - from).abs() < 0.01 {
             return false;
         }
         match existing {
-            Some(index) => {
-                let glide = &mut glides[index];
+            Some(glide) => {
                 glide.target = target;
                 glide.omega = feel.omega();
             }

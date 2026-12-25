@@ -405,7 +405,7 @@ fn player_tip_at(label: impl Into<String>, child: Widget, below: bool) -> Widget
                 if info.overlay_size.width <= 16.0 { return SizedBox::shrink().into(); }
                 let centre = info.anchor_rect.origin.x + info.anchor_rect.size.width / 2.0;
                 let width = (caption.chars().count() as f32 * 7.0 + 18.0).min(250.0).min(info.overlay_size.width - 16.0);
-                let left = (centre - width / 2.0).clamp(8.0, info.overlay_size.width - width - 8.0);
+                let left = (centre - width / 2.0).min(info.overlay_size.width - width - 8.0).max(8.0);
                 let top = if below {
                     info.anchor_rect.origin.y + info.anchor_rect.size.height + BUBBLE_GAP
                 } else {
@@ -624,17 +624,17 @@ fn subtitle_entries(app: &App) -> Vec<(SubChoice, String)> {
             ));
         }
     }
-    let mut ordered: Vec<(usize, String)> = addon
+    let mut ordered: Vec<_> = addon
         .iter()
         .enumerate()
-        .map(|(i, s)| (i, language_name(s.lang.as_deref().unwrap_or(""))))
+        .map(|(i, s)| (i, s, language_name(s.lang.as_deref().unwrap_or(""))))
         .collect();
-    ordered.sort_by(|a, b| a.1.cmp(&b.1));
+    ordered.sort_by(|a, b| a.2.cmp(&b.2));
     let mut seen: std::collections::HashMap<String, usize> = Default::default();
-    for (index, language) in ordered {
+    for (index, subtitle, language) in ordered {
         let number = seen.entry(language.clone()).or_insert(0);
         *number += 1;
-        let details = addon[index].release_summary();
+        let details = subtitle.release_summary();
         let label = if details.is_empty() { format!("{language}  #{number}") }
             else { format!("{language} #{number} · {details}") };
         entries.push((SubChoice::Addon(index), label));
@@ -737,10 +737,9 @@ fn audio_panel(app: &App) -> Panel {
         panel.push(Padding::new(EdgeInsets::only(4.0, 0.0, 0.0, 0.0), muted("No audio tracks")), 20.0);
     }
     // The track in use first, then the rest in file order.
-    let mut order: Vec<usize> = (0..tracks.len()).collect();
-    order.sort_by_key(|&index| index != current);
-    for index in order {
-        let track = &tracks[index];
+    let mut order: Vec<_> = tracks.iter().enumerate().collect();
+    order.sort_by_key(|(index, _)| *index != current);
+    for (index, track) in order {
         let app = app.clone();
         panel.push(
             menu_item(
@@ -827,8 +826,8 @@ fn subtitles_panel(app: &App) -> Panel {
         18.0,
     );
     panel.gap(6.0);
-    if let SubChoice::Addon(index) = &choice {
-        if let Some(release) = app.player.state.peek(|s| s.addon_subs.get(*index).and_then(|subtitle| subtitle.release_name()).map(str::to_owned)) {
+    if let SubChoice::Addon(index) = &choice
+        && let Some(release) = app.player.state.peek(|s| s.addon_subs.get(*index).and_then(|subtitle| subtitle.release_name()).map(str::to_owned)) {
             panel.push(Padding::new(
                 EdgeInsets::only(4.0, 0.0, 4.0, 0.0),
                 SizedBox::new().width(PANEL_INNER - 8.0).child(
@@ -838,7 +837,6 @@ fn subtitles_panel(app: &App) -> Panel {
             ), 32.0);
             panel.gap(4.0);
         }
-    }
     if let Some((label, done)) = subtitle_progress(app) {
         panel.push(
             Padding::new(
@@ -1329,7 +1327,7 @@ fn ai_subtitle_assist(app: &App) -> Widget {
             children.push(text(format!("Match: {}", cue.text.replace('\n', " ")), 12.0, FontWeight::W500, ACCENT).max_lines(Some(2)).into());
             children.push(text("Timing uses your paused position. Apply only if this line starts there.", 11.0,
                 FontWeight::W400, MUTED).max_lines(Some(2)).into());
-            children.push(pill(&format!("Apply {:+.2}s", found.position - cue.start), false,
+            children.push(pill(format!("Apply {:+.2}s", found.position - cue.start), false,
                 move || apply.apply_ai_subtitle_match()));
         } else {
             children.push(text("No unique match in the loaded lines. Load more lines or sync manually.", 12.0,
@@ -1337,7 +1335,7 @@ fn ai_subtitle_assist(app: &App) -> Widget {
         }
     }
     if let Some(error) = model.error {
-        children.push(text(error, 12.0, FontWeight::W400, DANGER).max_lines(Some(2)).into());
+        children.push(text(error.to_string(), 12.0, FontWeight::W400, DANGER).max_lines(Some(2)).into());
     }
     col(children).cross_axis_alignment(CrossAxisAlignment::Stretch).into()
 }
@@ -1416,7 +1414,7 @@ fn sync_panel_content(app: &App) -> Widget {
                 ]))).into();
             }
             let index = index - usize::from(current.in_gap && index > current.index);
-            let cue = &cues[index];
+            let Some(cue) = cues.get(index) else { return SizedBox::shrink().into() };
             let selected = !current.in_gap && current.index == index;
             let start = cue.start;
             let app = app.clone();
@@ -1691,12 +1689,12 @@ fn volume_control(app: &App) -> Widget {
         let hover = app.clone();
         let surface = MouseRegion::new(TweenAnimationBuilder::new(if open { 1.0f32 } else { 0.0 },
             std::time::Duration::from_millis(if incular::animation::disable_animations() { 0 } else { 180 }),
-            move |_, amount, child| control_surface(row(vec![button.clone(),
-                if amount >= 1.0 { child.expect("volume slider") } else {
-                    ClipRect::new(Align::new(Alignment::CENTER_LEFT, child.expect("volume slider"))
-                        .width_factor(amount)).into()
-                },
-            ]), EdgeInsets::all(2.0)))
+            move |_, amount, slider| {
+                let slider = slider.map(|slider| if amount >= 1.0 { slider } else {
+                    ClipRect::new(Align::new(Alignment::CENTER_LEFT, slider).width_factor(amount)).into()
+                });
+                control_surface(row(std::iter::once(button.clone()).chain(slider).collect()), EdgeInsets::all(2.0))
+            })
             .curve(Curve::EaseOutCubic).child(extra))
             .on_enter(move |_| { VOLUME_HOVER.with(|value| value.set(true)); hover.player_activity(); })
             .on_exit(move |_| {
@@ -2201,7 +2199,7 @@ pub fn screen(app: &App) -> Widget {
             }
             layers.push(status_card(lines));
         }
-        Status::Error(message) => {
+        Status::Error(error) => {
             let back = app.clone();
             layers.push(status_card(vec![
                 text("Playback failed", 17.0, FontWeight::W600, TEXT).into(),
@@ -2209,7 +2207,7 @@ pub fn screen(app: &App) -> Widget {
                 SizedBox::new()
                     .width(460.0)
                     .child(
-                        Text::new(message.clone()).style(style(13.5, FontWeight::W400, MUTED)),
+                        Text::new(error.to_string()).style(style(13.5, FontWeight::W400, MUTED)),
                     )
                     .into(),
                 gap(16.0),
@@ -2253,11 +2251,10 @@ pub fn screen(app: &App) -> Widget {
         _ => {}
     }
 
-    if menu != Menu::Together {
-        if let Some(bubbles) = super::together::bubbles(app) {
+    if menu != Menu::Together
+        && let Some(bubbles) = super::together::bubbles(app) {
             layers.push(bubbles);
         }
-    }
 
     if let (Some(left), Some(next_video)) = (app.player.state.read(|s| s.up_next), next.clone()) {
         layers.push(up_next_card(app, &next_video, left, visible));
@@ -2293,7 +2290,7 @@ pub fn screen(app: &App) -> Widget {
         ));
         if let Some(panel) = menu_panel(app, menu) {
             layers.push(fade.wrap(
-                IgnorePointer::new(popup_layer(app, motion::pop_in(panel, 8.0).into())).ignoring(!visible),
+                IgnorePointer::new(popup_layer(app, motion::pop_in(panel, 8.0))).ignoring(!visible),
             ));
         }
         if menu == Menu::Peers {
@@ -2310,7 +2307,7 @@ pub fn screen(app: &App) -> Widget {
     // The room panel takes focus for its chat field, so it sits outside the
     // focus exclusion.
     if menu == Menu::Together && (visible || fade.opacity() > 0.0) {
-        surface_layers.push(popup_layer(app, motion::pop_in(super::together::player_panel(app), 8.0).into()));
+        surface_layers.push(popup_layer(app, motion::pop_in(super::together::player_panel(app), 8.0)));
     }
     KeyboardListener::new(
         MouseRegion::new(Listener::new(Stack::new(surface_layers).fit(StackFit::Expand))
