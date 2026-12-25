@@ -58,6 +58,11 @@ which would need a decoder in this process instead of ffmpeg child processes.
 - Workaround: ffmpeg child processes decode to raw RGBA, and every frame is
   uploaded as a new `ImageHandle` (`player/engine.rs`). This costs a full
   CPU copy and a texture upload per frame, and it limits resolution.
+- Phones do not need this: `AndroidView` and `UiKitView` can show a native
+  player (Media3, AVPlayer), as Flutter's `video_player` package does.
+  Spoutpeak has not written that player yet. One limit to plan for: native
+  views show above everything Incular draws, so the controls over the picture
+  have to be native too.
 
 ## Dev tooling
 

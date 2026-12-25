@@ -1128,7 +1128,7 @@ fn picture_panel(app: &App) -> Panel {
             (brightness - value).abs() < 0.005,
             move || app.set_brightness(value),
         ));
-        presets.push(hgap(5.0));
+        presets.push(hgap(4.0));
     }
     panel.row(presets);
     panel.gap(8.0);
@@ -1191,7 +1191,10 @@ fn menu_panel(app: &App, menu: Menu) -> Option<Widget> {
         Menu::Together | Menu::Peers => return None,
     };
     let height = panel.height.min(460.0);
-    Some(
+    // Its rows have fixed sizes, with only a little room for larger text.
+    Some(MediaQuery::with_clamped_text_scaling(
+        0.8,
+        1.1,
         Container::new()
             .width(320.0)
             .constraints(Constraints::tight_for(Some(320.0), None))
@@ -1212,9 +1215,8 @@ fn menu_panel(app: &App, menu: Menu) -> Option<Widget> {
                         .physics(motion::APP_SCROLLED)
                         .controller(app.controllers.player_menu.clone()),
                 ),
-            ))
-            .into(),
-    )
+            )),
+    ))
 }
 
 /// One caption line drawn with the chosen character edge, as hard text
@@ -1805,14 +1807,14 @@ fn bottom_bar(app: &App) -> Widget {
     if let Some(stats) = torrent {
         let peers = app.clone();
         controls.push(
-            player_tip("Peers and torrent details", GestureDetector::new(control_surface(SizedBox::new().height(PRIMARY_BUTTON).child(Center::new(text(
+            Flexible::new(player_tip("Peers and torrent details", GestureDetector::new(control_surface(SizedBox::new().height(PRIMARY_BUTTON).child(Align::new(Alignment::CENTER, line(
                 format!("{} peers · {}", stats.peers, format_speed(stats.download_speed)),
                 12.0,
                 FontWeight::W500,
                 TEXT,
-            ))), EdgeInsets::symmetric(12.0, 0.0)))
+            )).width_factor(1.0)), EdgeInsets::symmetric(12.0, 0.0)))
                 .behavior(HitTestBehavior::Opaque)
-                .on_tap(move || peers.set_player_menu(Menu::Peers)).into()),
+                .on_tap(move || peers.set_player_menu(Menu::Peers)).into())).into(),
         );
         controls.push(hgap(14.0));
     }

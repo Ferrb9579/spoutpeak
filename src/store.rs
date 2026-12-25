@@ -1,7 +1,7 @@
 //! On-disk profile: installed addons, settings and the library.
 
 use crate::addons::types::{Descriptor, LibraryItem, Playlist};
-use crate::util::{background, data_dir};
+use crate::util::{data_dir, load_file, save_file};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -294,15 +294,12 @@ fn playlists_path() -> PathBuf {
 }
 
 pub fn load_playlists() -> Vec<Playlist> {
-    std::fs::read(playlists_path())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    load_file(&playlists_path()).unwrap_or_default()
 }
 
 pub fn save_playlists(playlists: &Vec<Playlist>) {
     if let Ok(bytes) = serde_json::to_vec_pretty(playlists) {
-        write_atomic(playlists_path(), bytes);
+        save_file(playlists_path(), bytes);
     }
 }
 
@@ -312,10 +309,7 @@ fn library_path() -> PathBuf {
 
 pub fn load_profile() -> Profile {
     let bytes = std::fs::read(profile_path()).ok();
-    let profile: Profile = bytes
-        .as_deref()
-        .and_then(|bytes| serde_json::from_slice(bytes).ok())
-        .unwrap_or_default();
+    let profile: Profile = load_file(&profile_path()).unwrap_or_default();
     // Much older versions stored a third-party login under "auth"; rewrite
     // the file without it. (Spoutpeak's own account lives under "account".)
     let has_old_login = bytes
@@ -328,32 +322,21 @@ pub fn load_profile() -> Profile {
 }
 
 pub fn load_library() -> HashMap<String, LibraryItem> {
-    std::fs::read(library_path())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Vec<LibraryItem>>(&bytes).ok())
+    load_file::<Vec<LibraryItem>>(&library_path())
         .map(|items| items.into_iter().map(|i| (i.id.clone(), i)).collect())
         .unwrap_or_default()
 }
 
-fn write_atomic(path: PathBuf, bytes: Vec<u8>) {
-    background("save", move || {
-        let temp = path.with_extension("tmp");
-        if std::fs::write(&temp, bytes).is_ok() {
-            let _ = std::fs::rename(&temp, &path);
-        }
-    });
-}
-
 pub fn save_profile(profile: &Profile) {
     if let Ok(bytes) = serde_json::to_vec_pretty(profile) {
-        write_atomic(profile_path(), bytes);
+        save_file(profile_path(), bytes);
     }
 }
 
 pub fn save_library(library: &HashMap<String, LibraryItem>) {
     let items: Vec<&LibraryItem> = library.values().collect();
     if let Ok(bytes) = serde_json::to_vec(&items) {
-        write_atomic(library_path(), bytes);
+        save_file(library_path(), bytes);
     }
 }
 

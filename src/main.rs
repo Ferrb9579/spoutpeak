@@ -7,6 +7,7 @@
 mod account;
 mod addons;
 mod ai;
+mod cache;
 mod convert;
 mod devtools;
 mod diagnostics;
@@ -98,6 +99,7 @@ fn run() -> Result<(), AppError> {
     state::install_app(app_state.clone());
 
     tracing::info!("Creating native window and graphics renderer");
+    let mobile_root = theme::MOBILE.then(|| ui::mobile_root(&app_state));
     let application = Application::new_with_options(
         WindowOptions {
             title: "Spoutpeak".into(),
@@ -116,7 +118,7 @@ fn run() -> Result<(), AppError> {
                 *app_state.player.window.borrow_mut() = Some(window);
             }
             window::configure_corners();
-            ui::root(&app_state)
+            mobile_root.clone().unwrap_or_else(|| ui::root(&app_state))
         },
     )?;
     tracing::info!("Native window and graphics renderer initialized");
@@ -127,7 +129,6 @@ fn run() -> Result<(), AppError> {
     application.dispatch(move |runtime| {
         state::install_bridge(tokio, runtime.dispatcher());
         state::with_app(|app| {
-            ui::install_back_handler(app);
             app.startup();
             // `spoutpeak <url-or-file>` plays it straight away.
             if let Some(target) = std::env::args().nth(1) {
@@ -158,5 +159,7 @@ fn run() -> Result<(), AppError> {
     // Native close requests (including Alt+F4) must release playback before
     // Windows begins destroying this thread's local application state.
     state::with_app(|app| { app.ai.cancel(); app.stop_playback(); });
+    // What was just changed may still be waiting for its thread.
+    util::flush_saves();
     result.map_err(|error| AppError::EventLoop(error::Cause::new(error)))
 }

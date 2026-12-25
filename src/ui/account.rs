@@ -116,7 +116,15 @@ fn signed_out(app: &App) -> Widget {
     children.push(if state.busy {
         super::widgets::loading_line(if signing_up { "Creating your account…" } else { "Signing in…" })
     } else {
-        button(if signing_up { "Create account" } else { "Sign in" }, Tone::Primary, submit)
+        let label = if signing_up { "Create account" } else { "Sign in" };
+        if MOBILE {
+            LayoutBuilder::new(move |_, constraints| {
+                wide_button(icons::log_in(), label, Tone::Primary, constraints.max_width(), submit.clone())
+            })
+            .into()
+        } else {
+            button(label, Tone::Primary, submit)
+        }
     });
     if !transport_is_safe() {
         children.push(gap(16.0));

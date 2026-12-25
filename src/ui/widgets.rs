@@ -5,7 +5,7 @@ use crate::images::{self, Picture};
 use crate::state::{App, CatalogRow, Load};
 use crate::addons::types::Meta;
 use crate::theme::*;
-use incular::controls::{Button, ButtonStyle, StateColor};
+use incular::controls::{Button, ButtonStyle, StateColor, TextField, TextFieldStyle};
 use incular::prelude::*;
 use std::rc::Rc;
 
@@ -114,8 +114,14 @@ pub struct CardSize {
 }
 
 pub const POSTER_HEIGHT: f32 = 222.0;
-pub const CARD_GAP: f32 = 14.0;
-pub const CARD_TEXT: f32 = 46.0;
+/// Between two cards, besides the [`CARD_INSET`] inside each.
+pub const CARD_GAP: f32 = if MOBILE { 4.0 } else { 14.0 };
+/// Room around a card's picture, where its highlight shows.
+const CARD_INSET: f32 = 4.0;
+/// Room under a poster for its title and caption.
+pub fn card_text() -> f32 {
+    scaled(46.0)
+}
 
 pub fn card_size(shape: Option<&str>) -> CardSize {
     match shape {
@@ -162,8 +168,8 @@ pub fn poster_card(
     progress: Option<f32>,
 ) -> Widget {
     let title = meta.title().to_owned();
-    let inner_width = size.width - 8.0;
-    let inner_height = size.height - 8.0;
+    let inner_width = size.width - CARD_INSET * 2.0;
+    let inner_height = size.height - CARD_INSET * 2.0;
     let image = net_image(
         meta.poster.as_deref(),
         inner_width,
@@ -203,7 +209,7 @@ pub fn poster_card(
         .or_else(|| meta.release_line())
         .unwrap_or_default();
     let content = Padding::all(
-        4.0,
+        CARD_INSET,
         col(vec![
             art,
             gap(7.0),
@@ -225,14 +231,37 @@ pub fn poster_card(
     // from seeing the pointer at all.
     card_button(
         super::tooltip::tooltip(full, content),
-        Size::new(size.width, size.height + CARD_TEXT),
+        Size::new(size.width, size.height + card_text()),
         move || app.open_detail(meta.clone()),
     )
 }
 
+/// Phones let sideways strips run to both edges of the screen: the strip
+/// spans the whole width, and starts this far in. Elsewhere strips stay
+/// inside the page's margins.
+pub const EDGE: f32 = if MOBILE { GUTTER } else { 0.0 };
+
+/// Puts what stands around such strips inside the page's margins.
+pub fn inset(child: impl Into<Widget>) -> Widget {
+    Padding::new(EdgeInsets::symmetric(EDGE, 0.0), child).into()
+}
+
+/// Chips in one line that scrolls sideways, see [`EDGE`].
+pub fn chip_strip(app: &App, key: &str, height: f32, spacing: f32, chips: Vec<Widget>) -> Widget {
+    let mut spaced = vec![hgap(EDGE)];
+    for (index, chip) in chips.into_iter().enumerate() {
+        if index > 0 {
+            spaced.push(hgap(spacing));
+        }
+        spaced.push(chip);
+    }
+    spaced.push(hgap(EDGE));
+    SizedBox::new().height(height).child(horizontal_scroller(&app.controllers.row(key), row(spaced))).into()
+}
+
 /// A sideways-scrolling strip with smooth wheel scrolling that also follows
 /// a regular (vertical) mouse wheel.
-pub fn horizontal_scroller(controller: &ScrollController, child: impl Into<Widget>) -> Widget {
+fn horizontal_scroller(controller: &ScrollController, child: impl Into<Widget>) -> Widget {
     motion::wheel(
         controller,
         WheelAxis::HorizontalOrVertical,
@@ -282,6 +311,81 @@ pub fn loading_line(message: impl Into<String>) -> Widget {
 }
 
 /// A status line for loading / empty / failed states.
+/// What an empty page shows: what belongs there, and how to fill it.
+pub fn empty_page(glyph: Glyph, title: &str, hint: &str, action: Option<Widget>) -> Widget {
+    let mut children: Vec<Widget> = vec![
+        Container::new()
+            .width(64.0)
+            .height(64.0)
+            .radius(32.0)
+            .color(GLASS_HI)
+            .alignment(Alignment::CENTER)
+            .child(icon(glyph, 26.0, TEXT))
+            .into(),
+        gap(16.0),
+        text(title, 17.0, FontWeight::W600, TEXT).align(TextAlign::Center).into(),
+        gap(6.0),
+        ConstrainedBox::new(
+            Constraints::new(0.0, 320.0, 0.0, f32::INFINITY),
+            text(hint, 13.5, FontWeight::W400, MUTED).align(TextAlign::Center),
+        )
+        .into(),
+    ];
+    if let Some(action) = action {
+        children.extend([gap(18.0), action]);
+    }
+    let content: Widget = Padding::new(
+        EdgeInsets::symmetric(GUTTER, 16.0),
+        Column::new(children)
+            .main_axis_size(MainAxisSize::Min)
+            .main_axis_alignment(MainAxisAlignment::Center)
+            .cross_axis_alignment(CrossAxisAlignment::Center),
+    )
+    .into();
+    // Centred, or scrolling where the height is too small for it.
+    LayoutBuilder::new(move |_, constraints| {
+        let (width, height) = (constraints.max_width(), constraints.max_height());
+        SingleChildScrollView::new(ConstrainedBox::new(
+            Constraints::new(width, width, height, f32::INFINITY),
+            content.clone(),
+        ))
+        .physics(motion::APP_SCROLLED)
+        .into()
+    })
+    .into()
+}
+
+/// A search field: a magnifier in front, and an X that empties it while it
+/// has text. `field` comes from [`input`], with its usual callbacks.
+pub fn search_field(
+    controller: &TextEditingController,
+    field: TextField,
+    on_clear: impl Fn() + 'static,
+) -> Widget {
+    const SIDE: f32 = 40.0;
+    let style = TextFieldStyle { padding: Some(EdgeInsets::only(SIDE - 6.0, 0.0, SIDE - 6.0, 0.0)), ..field_style() };
+    let on_clear = Rc::new(on_clear);
+    let text = controller.clone();
+    let clear = Builder::new(move |_| {
+        if text.text().is_empty() {
+            return SizedBox::shrink().into();
+        }
+        let (text, on_clear) = (text.clone(), on_clear.clone());
+        icon_button(icon(icons::x(), 16.0, MUTED), 32.0, move || {
+            text.set_text("");
+            on_clear();
+        })
+        .accessibility_label("Clear search")
+    });
+    layers(vec![
+        field.style(style).into(),
+        Positioned::new(IgnorePointer::new(Center::new(icon(icons::search(), 16.0, MUTED))))
+            .left(0.0).top(0.0).bottom(0.0).width(SIDE).into(),
+        Positioned::new(Center::new(clear)).right(0.0).top(0.0).bottom(0.0).width(SIDE).into(),
+    ])
+    .into()
+}
+
 pub fn notice(message: impl Into<String>, color: Color) -> Widget {
     Container::new()
         .padding(EdgeInsets::symmetric(0.0, 18.0))
@@ -291,12 +395,16 @@ pub fn notice(message: impl Into<String>, color: Color) -> Widget {
 
 fn row_header(app: &App, title: &str, subtitle: &str, key: &str, scrollable: bool) -> Widget {
     let mut children: Vec<Widget> = vec![
-        text(title, 17.0, FontWeight::W600, TEXT).into(),
+        Expanded::new(row(vec![
+            Flexible::new(line(title, 17.0, FontWeight::W600, TEXT)).flex(3).into(),
+            hgap(10.0),
+            Flexible::new(line(subtitle, 12.0, FontWeight::W400, FAINT)).into(),
+        ]))
+        .into(),
         hgap(10.0),
-        text(subtitle, 12.0, FontWeight::W400, FAINT).into(),
-        Spacer::new().into(),
     ];
-    if scrollable {
+    // A finger scrolls the row itself.
+    if scrollable && !MOBILE {
         for (glyph, direction) in [(icons::chevron_left(), -1.0_f32), (icons::chevron_right(), 1.0)] {
             let controller = app.controllers.row(key);
             children.push(small_icon_button(glyph, None, Tone::Neutral, move || {
@@ -331,6 +439,8 @@ pub fn sideways_row(
             ListView::builder(count, item)
                 .scroll_direction(Axis::Horizontal)
                 .item_extent(item_extent)
+                // A card's picture lines up with the title over the row.
+                .padding(EdgeInsets::symmetric((EDGE - CARD_INSET).max(0.0), 0.0))
                 .physics(motion::APP_SCROLLED)
                 .controller(controller.clone()),
         ),
@@ -344,7 +454,7 @@ pub fn poster_strip(app: &App, key: &str, items: Rc<Vec<Meta>>, size: CardSize) 
         &app.controllers.row(key),
         items.len(),
         size.width + CARD_GAP,
-        size.height + CARD_TEXT,
+        size.height + card_text(),
         move |index| {
             let Some(item) = items.get(index) else { return SizedBox::shrink().into() };
             Padding::new(
@@ -366,12 +476,18 @@ pub fn catalog_section(app: &App, row: &CatalogRow) -> Option<Widget> {
             let size = card_size(items.first()?.poster_shape.as_deref());
             poster_strip(app, &row.key, Rc::new(items.clone()), size)
         }
-        Load::Failed(error) => notice(format!("Couldn't load: {error}"), FAINT),
+        Load::Failed(error) => inset(notice(format!("Couldn't load: {error}"), FAINT)),
         // Wider than a small window: cut off at the edge, like the strip it
         // stands in for.
-        _ => SingleChildScrollView::new(Row::new((0..7).map(|_| {
+        _ => SingleChildScrollView::new(Row::new((0..7).map(|index| {
             Padding::new(
-                EdgeInsets::only(0.0, 0.0, CARD_GAP, 0.0),
+                // As tall as a card with its text, so that nothing moves later.
+                EdgeInsets::only(
+                    if index == 0 { EDGE } else { 0.0 },
+                    CARD_INSET,
+                    CARD_GAP + CARD_INSET * 2.0,
+                    CARD_INSET + card_text(),
+                ),
                 Container::new()
                     .width(POSTER_HEIGHT * 2.0 / 3.0 - 8.0)
                     .height(POSTER_HEIGHT - 8.0)
@@ -387,7 +503,7 @@ pub fn catalog_section(app: &App, row: &CatalogRow) -> Option<Widget> {
     let scrollable = matches!(row.items, Load::Ready(_));
     Some(
         col(vec![
-            row_header(app, &row.title, &row.addon_name, &row.key, scrollable),
+            inset(row_header(app, &row.title, &row.addon_name, &row.key, scrollable)),
             gap(10.0),
             body,
             gap(22.0),
@@ -399,27 +515,46 @@ pub fn catalog_section(app: &App, row: &CatalogRow) -> Option<Widget> {
 
 /// Page frame: title bar on top, scrolling content underneath.
 pub fn page(title: &str, trailing: Vec<Widget>, content: Widget) -> Widget {
-    let title = heading(title);
+    let mut title: Widget = text(title, 26.0, FontWeight::W700, TEXT)
+        .max_lines(Some(2))
+        .overflow(TextOverflow::Ellipsis)
+        .into();
+    // Phones have no sidebar to leave a nested screen by.
+    crate::state::with_app(|app| {
+        if MOBILE && app.route.get_untracked().len() > 1 {
+            let app = app.clone();
+            let back = icon_button(icon(icons::arrow_left(), 20.0, TEXT), 40.0, move || app.back())
+                .accessibility_label("Back");
+            title = hrow(vec![back, hgap(8.0), Expanded::new(title.clone()).into()])
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into();
+        }
+    });
     let header = LayoutBuilder::new(move |_, constraints| {
-        // Phones: the actions get their own line and shrink to fit it.
-        if constraints.max_width() < STACKED_HEADER_WIDTH && !trailing.is_empty() {
-            let actions: Vec<Widget> =
-                trailing.iter().map(|action| Flexible::new(action.clone()).into()).collect();
-            return col(vec![
-                title.clone(),
-                gap(12.0),
-                Row::new(actions).cross_axis_alignment(CrossAxisAlignment::Center).into(),
-            ])
+        if trailing.is_empty() {
+            return title.clone();
+        }
+        let actions = Wrap::new(trailing.clone())
+            .run_spacing(8.0)
+            .cross_axis_alignment(WrapCrossAlignment::Center);
+        // Phones: the actions get their own line.
+        if constraints.max_width() < STACKED_HEADER_WIDTH {
+            return col(vec![title.clone(), gap(12.0), actions.into()])
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .into();
         }
-        let mut header = vec![title.clone(), Spacer::new().into()];
-        header.extend(trailing.iter().cloned());
-        Row::new(header).cross_axis_alignment(CrossAxisAlignment::Center).into()
+        Row::new(vec![
+            Flexible::new(title.clone()).into(),
+            hgap(16.0),
+            Expanded::new(actions.alignment(WrapAlignment::End)).flex(3).into(),
+        ])
+        // What a short title leaves over goes between the two.
+        .main_axis_alignment(MainAxisAlignment::SpaceBetween)
+        .cross_axis_alignment(CrossAxisAlignment::Center).into()
     });
     vcol(vec![
         Container::new()
-            .padding(EdgeInsets::only(32.0, 26.0, 32.0, 14.0))
+            .padding(EdgeInsets::only(GUTTER, if MOBILE { 14.0 } else { 26.0 }, GUTTER, 14.0))
             .child(header)
             .into(),
         Expanded::new(content).into(),
@@ -431,7 +566,10 @@ pub fn page(title: &str, trailing: Vec<Widget>, content: Widget) -> Widget {
 /// Narrower than this, a page's header actions go under its title.
 const STACKED_HEADER_WIDTH: f32 = 560.0;
 
-pub const PAGE_PADDING: EdgeInsets = EdgeInsets::only(32.0, 6.0, 32.0, 32.0);
+/// Space left and right of a page's content.
+pub const GUTTER: f32 = if MOBILE { 16.0 } else { 32.0 };
+
+pub const PAGE_PADDING: EdgeInsets = EdgeInsets::only(GUTTER, 6.0, GUTTER, 32.0);
 
 /// Lazily built poster grid that asks for more when the end comes near.
 pub fn poster_grid(
@@ -444,20 +582,57 @@ pub fn poster_grid(
 ) -> Widget {
     let size = card_size(items.first().and_then(|m| m.poster_shape.as_deref()));
     let app = app.clone();
+    let controller = controller.clone();
+    let (caption, progress, near_end) = (Rc::new(caption), Rc::new(progress), Rc::new(near_end));
+    LayoutBuilder::new(move |_, constraints| {
+        let (app, items) = (app.clone(), items.clone());
+        let (caption, progress, near_end) = (caption.clone(), progress.clone(), near_end.clone());
+        // Phones: the cards grow or shrink to fill the width.
+        let (size, cell, padding) = if MOBILE {
+            let margin = GUTTER - CARD_INSET;
+            let width = constraints.max_width() - margin * 2.0;
+            let cell = width / (width / (size.width + CARD_GAP)).round().max(2.0);
+            let scale = cell / size.width;
+            let size = CardSize { width: cell, height: size.height * scale };
+            (size, cell, EdgeInsets::only(margin, 2.0, margin, 32.0))
+        } else {
+            (size, size.width + CARD_GAP, PAGE_PADDING)
+        };
+        grid(&app, items, &controller, size, cell, padding, move |meta| (caption(meta), progress(meta)), move || near_end())
+    })
+    .into()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn grid(
+    app: &App,
+    items: Rc<Vec<Meta>>,
+    controller: &ScrollController,
+    size: CardSize,
+    cell: f32,
+    padding: EdgeInsets,
+    state: impl Fn(&Meta) -> (Option<String>, Option<f32>) + 'static,
+    near_end: impl Fn() + 'static,
+) -> Widget {
+    let app = app.clone();
     let count = items.len();
     smooth(controller, GridView::builder(
         count,
-        SliverGridDelegate::max_cross_axis_extent(size.width + CARD_GAP)
-            .main_axis_extent(size.height + CARD_TEXT + CARD_GAP),
+        // A little over, so that rounding never adds a column.
+        SliverGridDelegate::max_cross_axis_extent(cell + 0.1)
+            .main_axis_extent(size.height + card_text() + CARD_GAP),
         move |index| {
             if index + 12 >= count {
                 near_end();
             }
-            let card = items.get(index).map(|meta| poster_card(&app, meta, size, caption(meta), progress(meta)));
+            let card = items.get(index).map(|meta| {
+                let (caption, progress) = state(meta);
+                poster_card(&app, meta, size, caption, progress)
+            });
             Align::new(Alignment::TOP_LEFT, card.unwrap_or_else(|| SizedBox::shrink().into()))
         },
     )
     .controller(controller.clone())
     .physics(motion::APP_SCROLLED)
-    .padding(PAGE_PADDING))
+    .padding(padding))
 }

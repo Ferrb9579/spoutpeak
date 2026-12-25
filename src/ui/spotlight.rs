@@ -12,11 +12,15 @@ use incular::prelude::*;
 use incular::widgets::{HitTestBehavior, StackFit};
 
 const DIALOG_MAX_WIDTH: f32 = 1040.0;
-const COLUMNS: usize = 3;
 const TILE_GAP: f32 = 16.0;
 
 fn artwork(meta: &Meta) -> Option<&str> {
     meta.background.as_deref().or(meta.poster.as_deref()).filter(|u| !u.trim().is_empty())
+}
+
+/// Catalogs side by side in a dialog this wide inside.
+fn columns(width: f32) -> usize {
+    if width < 420.0 { 1 } else if width < 700.0 { 2 } else { 3 }
 }
 
 /// A small dark pill over artwork.
@@ -170,7 +174,7 @@ fn chosen_chip(app: &App, number: usize, title: String, key: String) -> Widget {
         .child(row(vec![
             order_disc(number, 26.0),
             hgap(10.0),
-            text(title.clone(), 13.5, FontWeight::W600, TEXT).into(),
+            Flexible::new(line(title.clone(), 13.5, FontWeight::W600, TEXT)).into(),
             hgap(6.0),
             super::tooltip::tooltip(
                 "Remove from the Spotlight",
@@ -211,7 +215,8 @@ fn catalogs(app: &App, width: f32) -> Widget {
         );
         children.push(gap(22.0));
 
-        let tile_width = ((width - TILE_GAP * (COLUMNS as f32 - 1.0)) / COLUMNS as f32 - 13.0).max(120.0);
+        let columns = columns(width) as f32;
+        let tile_width = ((width - TILE_GAP * (columns - 1.0)) / columns - 13.0).max(120.0);
         let mut groups: Vec<(String, Vec<&CatalogRef>)> = Vec::new();
         for catalog in &all {
             if !filter.is_empty()
@@ -237,7 +242,7 @@ fn catalogs(app: &App, width: f32) -> Widget {
                 row(vec![
                     icon(icons::puzzle(), 18.0, TEXT),
                     hgap(10.0),
-                    text(name, 16.0, FontWeight::W600, TEXT).into(),
+                    Flexible::new(line(name, 16.0, FontWeight::W600, TEXT)).into(),
                     hgap(10.0),
                     text(
                         if list.len() == 1 { "1 catalog".to_owned() } else { format!("{} catalogs", list.len()) },
@@ -267,13 +272,17 @@ fn catalogs(app: &App, width: f32) -> Widget {
 }
 
 fn dialog(app: &App, width: f32, height: f32) -> Widget {
-    let inner = width - 56.0;
+    let narrow = width < 640.0;
+    let side = if narrow { 18.0 } else { 28.0 };
+    let inner = width - side * 2.0;
     let (close, reset, filter) = (app.clone(), app.clone(), app.clone());
-    let search = input(&app.controllers.spotlight_search, "Search catalogs", 300.0, |_| {})
+    let search = input(&app.controllers.spotlight_search, "Search catalogs", if width < 640.0 { width } else { 300.0 }, |_| {})
         .on_changed(move |value| { filter.spotlight_filter.set(value); });
+    let clear = app.clone();
+    let search = search_field(&app.controllers.spotlight_search, search, move || { clear.spotlight_filter.set(String::new()); });
     let header = hrow(vec![
         Expanded::new(section("Spotlight catalogs")).into(),
-        button("Use default", Tone::Neutral, move || reset.set_spotlight_catalogs(Vec::new())),
+        button(if narrow { "Default" } else { "Use default" }, Tone::Neutral, move || reset.set_spotlight_catalogs(Vec::new())),
         hgap(10.0),
         super::tooltip::tooltip(
             "Close",
@@ -281,20 +290,21 @@ fn dialog(app: &App, width: f32, height: f32) -> Widget {
         ),
     ])
     .cross_axis_alignment(CrossAxisAlignment::Center);
-    let intro = hrow(vec![
-        Expanded::new(text(
+    let hint = text(
             format!(
-                "Pick up to {SPOTLIGHT_MAX} catalogs for the top of your Board. They take turns, up to {SPOTLIGHT_TITLES} titles each with artwork."
+                "Pick up to {SPOTLIGHT_MAX} catalogs for the top of Home. They take turns, up to {SPOTLIGHT_TITLES} titles each with artwork."
             ),
             13.5,
             FontWeight::W400,
             MUTED,
-        ))
-        .into(),
-        hgap(20.0),
-        search.into(),
-    ])
-    .cross_axis_alignment(CrossAxisAlignment::Center);
+        );
+    let intro: Widget = if narrow {
+        col(vec![hint.into(), gap(12.0), search]).into()
+    } else {
+        hrow(vec![Expanded::new(hint).into(), hgap(20.0), search])
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into()
+    };
     let list = smooth(
         &app.controllers.spotlight_list,
         SingleChildScrollView::new(Padding::new(EdgeInsets::only(0.0, 0.0, 0.0, 12.0), catalogs(app, inner)))
@@ -304,7 +314,7 @@ fn dialog(app: &App, width: f32, height: f32) -> Widget {
     let panel = Container::new()
         .width(width)
         .height(height)
-        .padding(EdgeInsets::only(28.0, 24.0, 28.0, 8.0))
+        .padding(EdgeInsets::only(side, 24.0, side, 8.0))
         .decoration(
             BoxDecoration::new()
                 .color(Color::rgba(20, 20, 20, 215))
@@ -312,7 +322,7 @@ fn dialog(app: &App, width: f32, height: f32) -> Widget {
                 .box_shadow(vec![BoxShadow::new(Color::rgba(0, 0, 0, 160), Offset::new(0.0, 18.0), 48.0, 0.0)]),
         )
         .child(
-            vcol(vec![header.into(), gap(14.0), intro.into(), gap(18.0), Expanded::new(list).into()])
+            vcol(vec![header.into(), gap(14.0), intro, gap(18.0), Expanded::new(list).into()])
                 .cross_axis_alignment(CrossAxisAlignment::Stretch),
         );
     frosted_glass(panel, 20.0, 40.0)
@@ -326,16 +336,29 @@ pub fn layer(app: &App) -> Widget {
             return SizedBox::shrink().into();
         }
         let app = app.clone();
-        LayoutBuilder::new(move |_, constraints| {
-            let width = (constraints.max_width() - 64.0).clamp(360.0, DIALOG_MAX_WIDTH);
-            let height = (constraints.max_height() - 64.0).max(300.0);
+        LayoutBuilder::new(move |context, constraints| {
+            let keyboard = MediaQuery::view_insets_of(context).bottom;
+            let margin = if MOBILE { 24.0 } else { 64.0 };
+            let width = (constraints.max_width() - margin).clamp(0.0, DIALOG_MAX_WIDTH);
+            let height = (constraints.max_height() - keyboard - margin).max(0.0);
+            let content: Widget = if MOBILE {
+                let needed = 320.0;
+                let dialog = dialog(&app, width, height.max(scaled(needed)));
+                SizedBox::new().width(width).height(height).child(super::at_least(needed, height, dialog)).into()
+            } else {
+                dialog(&app, width, height)
+            };
             let close = app.clone();
             layers(vec![
                 GestureDetector::new(Container::new().color(Color::rgba(0, 0, 0, 150)))
                     .behavior(HitTestBehavior::Opaque)
                     .on_tap(move || close.close_spotlight_picker())
                     .into(),
-                Align::new(Alignment::CENTER, motion::pop_in(dialog(&app, width, height), 10.0)).into(),
+                Padding::new(
+                    EdgeInsets::only(0.0, 0.0, 0.0, keyboard),
+                    Align::new(Alignment::CENTER, motion::pop_in(content, 10.0)),
+                )
+                .into(),
             ])
             .fit(StackFit::Expand)
             .into()

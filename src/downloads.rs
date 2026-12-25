@@ -13,7 +13,7 @@ use crate::streaming::{InfoHash, TorrentError};
 use crate::addons::types::{Meta, Stream, StreamSource, Video};
 use crate::state::{App, spawn, ui};
 use crate::store::DownloadFormat;
-use crate::util::{Hold, background, data_dir};
+use crate::util::{Hold, background, data_dir, load_file, save_file};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -148,6 +148,12 @@ impl Download {
             .map(|t| (self.received as f64 / t as f64).clamp(0.0, 1.0) as f32)
     }
 
+    /// Its torrent pieces are still needed. Once the file is saved only the
+    /// conversion is left, which reads that file.
+    fn needs_pieces(&self) -> bool {
+        self.file.is_none() && self.status != DownloadStatus::Done
+    }
+
     fn info_hash(&self) -> Option<InfoHash> {
         match self.stream.source() {
             StreamSource::Torrent { info_hash, .. } => info_hash.parse().ok(),
@@ -167,7 +173,7 @@ fn staging_folder() -> PathBuf {
 pub fn clean_staging(list: &[Download]) {
     let needed: std::collections::HashSet<String> = list
         .iter()
-        .filter(|d| !matches!(d.status, DownloadStatus::Done))
+        .filter(|d| d.needs_pieces())
         .filter_map(Download::info_hash)
         .map(|hash| hash.to_string())
         .collect();
@@ -221,10 +227,7 @@ fn list_path() -> PathBuf {
 }
 
 pub fn load() -> Vec<Download> {
-    let mut list: Vec<Download> = std::fs::read(list_path())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    let mut list: Vec<Download> = load_file(&list_path()).unwrap_or_default();
     for item in &mut list {
         // The app closed mid-download; the .part file lets Retry resume.
         if item.status.is_active() {
@@ -236,13 +239,7 @@ pub fn load() -> Vec<Download> {
 
 fn save(list: &[Download]) {
     if let Ok(bytes) = serde_json::to_vec_pretty(list) {
-        let path = list_path();
-        background("save-downloads", move || {
-            let temp = path.with_extension("tmp");
-            if std::fs::write(&temp, bytes).is_ok() {
-                let _ = std::fs::rename(&temp, &path);
-            }
-        });
+        save_file(list_path(), bytes);
     }
 }
 
@@ -305,6 +302,23 @@ fn unique_file(stem: &str, ext: &str) -> PathBuf {
         number += 1;
     }
     candidate
+}
+
+/// Puts the converted file in the original's place and returns its path. The
+/// original goes last, so a failure never costs both.
+fn replace_original(
+    source: &Path,
+    converted: &Path,
+    name: impl FnOnce() -> PathBuf,
+) -> std::io::Result<PathBuf> {
+    if source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) {
+        std::fs::rename(converted, source)?;
+        return Ok(source.to_owned());
+    }
+    let target = name();
+    std::fs::rename(converted, &target)?;
+    let _ = std::fs::remove_file(source);
+    Ok(target)
 }
 
 enum Progress {
@@ -470,6 +484,32 @@ impl App {
 
     fn save_downloads(&self) {
         self.downloads.peek(|list| save(list));
+        self.keep_unfinished_torrents();
+    }
+
+    /// A download that began as a stream continues in the torrent cache:
+    /// what it has so far must outlive the cache's limits.
+    pub fn keep_unfinished_torrents(&self) {
+        let hashes = self.downloads.peek(|list| {
+            list.iter()
+                .filter(|d| d.needs_pieces() && d.status != DownloadStatus::Cancelled)
+                .filter_map(Download::info_hash)
+                .collect()
+        });
+        crate::streaming::keep(hashes);
+    }
+
+    /// Lets go of a torrent's staging folder, unless another download (an
+    /// episode of the same season, say) still collects pieces there.
+    fn release_staging(&self, hash: InfoHash) {
+        let needed = self.downloads.peek(|list| {
+            list.iter().any(|d| d.needs_pieces() && d.info_hash() == Some(hash))
+        });
+        if !needed {
+            background("release-staging", move || {
+                crate::streaming::finish_download(hash, &staging_folder());
+            });
+        }
     }
 
     fn update_download(&self, id: u64, change: impl FnOnce(&mut Download)) {
@@ -565,7 +605,6 @@ impl App {
                             .unwrap_or_else(|| "mkv".to_owned());
                         let target = unique_file(&stem, &ext);
                         link_or_copy(downloaded.path, target.clone()).await?;
-                        crate::streaming::finish_download(info_hash.parse()?, &staging);
                         Ok(target)
                     }
                     _ => Err(DownloadError::Unsupported),
@@ -578,6 +617,12 @@ impl App {
                         d.speed = 0.0;
                         d.swarm = None;
                     });
+                    let hash = app.downloads.peek(|l| {
+                        l.iter().find(|d| d.id == id).and_then(Download::info_hash)
+                    });
+                    if let Some(hash) = hash {
+                        app.release_staging(hash);
+                    }
                     if format == DownloadFormat::Original {
                         app.download_done(id);
                     } else {
@@ -618,10 +663,8 @@ impl App {
                             ui(move |app| app.update_download(id, |d| d.converted = share));
                         }
                     })?;
-                    // The original goes; the MP4 takes its place.
-                    let _ = std::fs::remove_file(&source);
-                    let target = unique_file(&stem, "mp4");
-                    std::fs::rename(&temp, &target).map_err(DownloadError::Save)?;
+                    let target = replace_original(&source, &temp, || unique_file(&stem, "mp4"))
+                        .map_err(DownloadError::Save)?;
                     Ok::<_, DownloadError>((target, used))
                 })
                 .await?
@@ -770,7 +813,7 @@ impl App {
                     let _ = std::fs::remove_file(file);
                 }
                 if let Some(hash) = hash {
-                    crate::streaming::finish_download(hash, &staging_folder());
+                    ui(move |app| app.release_staging(hash));
                 }
             });
         }
@@ -819,5 +862,25 @@ fn download_title(meta: Option<&Meta>, video: Option<&Video>, stream: &Stream) -
             format!("{name} - {}", video.label())
         }
         _ => name,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_conversion_replaces_the_original_only_once_it_is_in_place() {
+        let dir = crate::util::TestDir::new("convert");
+        let (mkv, mp4, temp) = (dir.0.join("a.mkv"), dir.0.join("a.mp4"), dir.0.join("temp"));
+        std::fs::write(&mkv, "original").unwrap();
+        assert!(replace_original(&mkv, &temp, || mp4.clone()).is_err());
+        assert!(mkv.exists(), "a failed swap keeps the original");
+        std::fs::write(&temp, "first").unwrap();
+        assert_eq!(replace_original(&mkv, &temp, || mp4.clone()).unwrap(), mp4);
+        assert!(!mkv.exists());
+        std::fs::write(&temp, "second").unwrap();
+        assert_eq!(replace_original(&mp4, &temp, || dir.0.join("unused")).unwrap(), mp4);
+        assert_eq!(std::fs::read(&mp4).unwrap(), b"second");
     }
 }

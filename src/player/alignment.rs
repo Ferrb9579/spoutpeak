@@ -418,6 +418,16 @@ fn confirmed(mut candidates: Vec<AlignedLine>) -> Vec<AlignedLine> {
     candidates
 }
 
+/// Recognized speech kept for replays, in bytes.
+const TRANSCRIPTS_LIMIT: u64 = 32 * 1024 * 1024;
+
+/// Trims saved transcripts and removes audio a crash left behind.
+pub fn clean_cache() {
+    let dir = crate::util::cache_dir().join("subtitle-alignment");
+    crate::cache::remove_abandoned(&dir, "work-");
+    crate::cache::trim(&dir, TRANSCRIPTS_LIMIT);
+}
+
 struct WorkDir(PathBuf);
 impl WorkDir {
     fn new() -> std::io::Result<Self> {
@@ -482,6 +492,7 @@ async fn recognize_inner(sample: &AudioSample, duration: f64) -> Result<Vec<Time
     if let Ok(data) = tokio::fs::read(&cached).await
         && let Ok(words) = serde_json::from_slice::<Vec<TimedWord>>(&data)
     {
+        crate::cache::touch(&cached);
         return Ok(words);
     }
     let work = WorkDir::new()?;

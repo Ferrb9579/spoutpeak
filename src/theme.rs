@@ -6,7 +6,11 @@ use incular::prelude::*;
 use std::sync::Arc;
 
 /// Android and iOS: no window chrome, touch-first layout.
-pub const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+/// Tests can also build the phone layout on a computer, with the
+/// `phone-layout` feature.
+pub const MOBILE: bool = PHONE_OS || cfg!(all(test, feature = "phone-layout"));
+/// Runs on a phone, whatever the layout: for files and system services.
+pub const PHONE_OS: bool = cfg!(any(target_os = "android", target_os = "ios"));
 pub const BG: Color = Color::rgba(8, 8, 8, 255);
 pub const SURFACE: Color = Color::rgba(30, 30, 30, 255);
 pub const SURFACE_HI: Color = Color::rgba(42, 42, 42, 255);
@@ -36,6 +40,24 @@ pub const GLASS_TINT: Color = Color::rgba(0, 0, 0, 110);
 /// Selected pills: near-white with dark text.
 pub const SELECTED: Color = Color::rgba(243, 243, 243, 255);
 pub const ON_SELECTED: Color = Color::rgba(21, 21, 21, 255);
+
+/// The system's text size setting is followed up to this. Beyond it, names
+/// and buttons would be cut off rather than easier to read.
+pub const MAX_TEXT_SCALE: f32 = 1.3;
+
+thread_local! {
+    static TEXT_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// Remembers the text size the window is about to be built with.
+pub fn set_text_scale(scale: f32) {
+    TEXT_SCALE.with(|slot| slot.set(scale.clamp(1.0, MAX_TEXT_SCALE)));
+}
+
+/// A height that holds lines of text, grown with the system's text size.
+pub fn scaled(height: f32) -> f32 {
+    height * TEXT_SCALE.with(std::cell::Cell::get)
+}
 
 pub fn control_theme() -> incular::controls::ControlTheme {
     let mut theme = incular::controls::ControlTheme::dark();
@@ -68,10 +90,6 @@ pub fn line(value: impl Into<String>, size: f32, weight: FontWeight, color: Colo
 
 pub fn muted(value: impl Into<String>) -> Widget {
     text(value, 13.0, FontWeight::W400, MUTED).into()
-}
-
-pub fn heading(value: impl Into<String>) -> Widget {
-    text(value, 26.0, FontWeight::W700, TEXT).into()
 }
 
 pub fn section(value: impl Into<String>) -> Widget {
@@ -435,7 +453,8 @@ pub fn icon(glyph: Glyph, size: f32, color: Color) -> Widget {
 fn button_label(label: String, size: f32, color: Color) -> Widget {
     let child: Widget = Transform::translation(
         Offset::new(0.0, -1.5),
-        text(label.clone(), size, FontWeight::W600, color).max_lines(Some(1)).soft_wrap(false),
+        text(label.clone(), size, FontWeight::W600, color)
+            .max_lines(Some(1)).soft_wrap(false).overflow(TextOverflow::Ellipsis),
     ).into();
     child.accessibility_label(label)
 }
@@ -444,7 +463,7 @@ fn icon_label(glyph: Glyph, label: Option<String>, size: f32, text_size: f32, co
     let mut children = vec![icon(glyph, size, color)];
     if let Some(label) = label {
         children.push(hgap(7.0));
-        children.push(button_label(label, text_size, color));
+        children.push(Flexible::new(button_label(label, text_size, color)).into());
     }
     row(children).into()
 }
@@ -458,11 +477,37 @@ pub fn icon_text_button(
 ) -> Widget {
     let mut style = button_style(tone, 36.0);
     style.padding = Some(EdgeInsets::only(13.0, 0.0, 16.0, 0.0));
+    glyph_button(glyph, label.into(), tone, 36.0, style, on_click)
+}
+
+/// [`icon_text_button`] as a phone page's main button: taller, and `width`
+/// wide.
+pub fn wide_button(
+    glyph: Glyph,
+    label: impl Into<String>,
+    tone: Tone,
+    width: f32,
+    on_click: impl Fn() + 'static,
+) -> Widget {
+    const HEIGHT: f32 = 46.0;
+    let mut style = button_style(tone, HEIGHT);
+    style.fixed_size = Some(Size::new(width, HEIGHT));
+    glyph_button(glyph, label.into(), tone, HEIGHT, style, on_click)
+}
+
+fn glyph_button(
+    glyph: Glyph,
+    label: String,
+    tone: Tone,
+    height: f32,
+    style: ButtonStyle,
+    on_click: impl Fn() + 'static,
+) -> Widget {
     let color = style.foreground.unwrap_or(TEXT);
-    let button = Button::with_child(icon_label(glyph, Some(label.into()), 16.0, 13.5, color))
+    let button = Button::with_child(icon_label(glyph, Some(label), 16.0, 13.5, color))
         .style(style)
         .on_click(on_click);
-    frosted(tone, 36.0, button.into())
+    frosted(tone, height, button.into())
 }
 
 /// [`small_button`] holding an icon, optionally followed by a label.

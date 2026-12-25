@@ -24,7 +24,7 @@ use librqbit::{
     AddTorrent, AddTorrentOptions, DhtSessionConfig, FileStream, ListenerMode, ListenerOptions,
     ManagedTorrent, Session, SessionOptions, StreamPriority,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::SeekFrom;
 use std::num::NonZeroU32;
 use std::path::{Path as FsPath, PathBuf};
@@ -62,6 +62,10 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(50);
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mkv", "mp4", "avi", "mov", "webm", "m4v", "ts", "wmv", "flv", "mpg", "mpeg", "m2ts",
 ];
+
+/// A torrent asked for this recently is about to be read: opening it takes a
+/// moment, and cleanup must not delete it in between.
+const SETTLING: Duration = Duration::from_secs(10);
 
 type Handle = Arc<ManagedTorrent>;
 
@@ -271,6 +275,7 @@ pub async fn stream_url(
     let hash: InfoHash = info_hash.parse()?;
     let wanted = file_idx.map(|i| i as usize);
     let handle = engine.torrent(hash, trackers.to_vec(), wanted, None, false).await?;
+    let _in_use = engine.hold_open(hash)?;
     let files = file_list(&handle);
     let (index, _) = pick_file(&files, wanted)?;
     engine.prepare(&handle, index, false).await?;
@@ -390,14 +395,14 @@ pub async fn clear_cache() -> Result<u64, TorrentError> {
             let busy = engine.busy();
             let root = engine.root.clone();
             let victims = tokio::task::spawn_blocking(move || {
-                scan_cache(&root).into_iter().filter(|f| !busy.contains(&f.name)).collect()
+                evictable(&root).into_iter().filter(|f| !busy.contains(&f.name)).collect()
             })
             .await
             .map_err(|e| TorrentError::Task(Cause::new(e)))?;
             Ok(engine.evict(victims).await)
         }
         None => tokio::task::spawn_blocking(|| {
-            scan_cache(&cache_folder())
+            evictable(&cache_folder())
                 .into_iter()
                 .filter(|f| remove_folder(&f.path))
                 .map(|f| f.size)
@@ -464,14 +469,15 @@ pub async fn download_file(
     let handle = engine
         .torrent(hash, trackers.to_vec(), wanted, Some(folder), true)
         .await?;
+    let in_use = engine.hold_open(hash)?;
+    // An earlier download of it may have been deleted moments ago.
+    if let Some(entry) = engine.torrents.hold().get(&hash) {
+        entry.discard.store(false, Ordering::SeqCst);
+    }
     let files = file_list(&handle);
     let (index, file) = pick_file(&files, wanted)?;
     let total = file.len;
     engine.prepare(&handle, index, true).await?;
-    let Some((active, last_used)) = engine.counters(hash) else {
-        return Err(TorrentError::Closed);
-    };
-    let in_use = InUse::new(active, last_used);
     loop {
         if cancel.load(Ordering::Acquire) {
             // Back to streaming only: deselect the file so a player still
@@ -516,6 +522,14 @@ pub async fn download_file(
     );
     let name = file.name.rsplit('/').next().unwrap_or(&file.name).to_owned();
     Ok(Downloaded { path, name })
+}
+
+/// Torrents an unfinished download needs: the cache keeps them whatever its
+/// limits, and they do not count towards those.
+static KEPT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+pub fn keep(hashes: Vec<InfoHash>) {
+    *KEPT.hold() = hashes.iter().map(InfoHash::to_string).collect();
 }
 
 /// The download of `info_hash` has been saved (or deleted): its staging
@@ -584,6 +598,11 @@ struct Watcher {
 }
 
 impl Entry {
+    /// Being read or downloaded, or about to be.
+    fn in_use(&self) -> bool {
+        self.active.load(Ordering::SeqCst) > 0 || self.last_used.hold().elapsed() < SETTLING
+    }
+
     /// Stops the read-ahead tasks and waits until they have let go of the
     /// torrent's files (Windows cannot delete open files).
     async fn stop_watchers(&mut self) {
@@ -835,36 +854,45 @@ impl Engine {
         let _ = self.session.delete(TorrentIdOrHash::Id(entry.handle.id()), false).await;
     }
 
-    fn counters(&self, hash: InfoHash) -> Option<(Arc<AtomicUsize>, Arc<Mutex<Instant>>)> {
+    /// Keeps the torrent open and its files in place until dropped.
+    fn hold_open(&self, hash: InfoHash) -> Result<InUse, TorrentError> {
         let torrents = self.torrents.hold();
-        let entry = torrents.get(&hash)?;
-        Some((entry.active.clone(), entry.last_used.clone()))
+        let entry = torrents.get(&hash).ok_or(TorrentError::Closed)?;
+        Ok(InUse::new(entry.active.clone(), entry.last_used.clone()))
+    }
+
+    /// Takes the lock that opening `hash` needs, so it cannot be reopened
+    /// while it is being closed or deleted. `None` while it is being opened.
+    fn lock_closed(&self, hash: InfoHash) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        self.adding.hold().entry(hash).or_default().clone().try_lock_owned().ok()
+    }
+
+    /// Takes out the entry of `hash` if it is unused and `when` agrees.
+    fn take_unused(&self, hash: InfoHash, when: impl Fn(&Entry) -> bool) -> Option<Entry> {
+        let mut torrents = self.torrents.hold();
+        if torrents.get(&hash).is_some_and(|e| !e.in_use() && when(e)) {
+            torrents.remove(&hash)
+        } else {
+            None
+        }
     }
 
     /// Stops torrents nobody is watching and trims the cache to its limit.
     async fn housekeeping(&self) {
-        let idle: Vec<Entry> = {
-            let mut torrents = self.torrents.hold();
-            let hashes: Vec<InfoHash> = torrents
-                .iter()
-                .filter(|(_, e)| {
-                    let unused = e.active.load(Ordering::SeqCst) == 0;
-                    // A finished download's staging copy goes right away.
-                    let expired = e.discard.load(Ordering::SeqCst)
-                        || e.last_used.hold().elapsed() > IDLE_AFTER;
-                    unused && expired
-                })
-                .map(|(hash, _)| *hash)
-                .collect();
-            hashes.iter().filter_map(|h| torrents.remove(h)).collect()
-        };
-        for entry in idle {
+        let hashes: Vec<InfoHash> = self.torrents.hold().keys().copied().collect();
+        for hash in hashes {
+            let Some(_closed) = self.lock_closed(hash) else { continue };
+            // A finished download's staging copy goes right away.
+            let idle = self.take_unused(hash, |e| {
+                e.discard.load(Ordering::SeqCst) || e.last_used.hold().elapsed() > IDLE_AFTER
+            });
+            let Some(entry) = idle else { continue };
             // Keep the files: in the cache they speed up replays, in a
             // staging folder they let an unfinished download resume.
             let discard = entry.staging.clone().filter(|_| entry.discard.load(Ordering::SeqCst));
             self.close(entry).await;
             if let Some(folder) = discard {
-                let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(folder)).await;
+                let _ = tokio::task::spawn_blocking(move || remove_folder(&folder)).await;
             }
         }
         // Torrents being read or downloaded right now are protected, and
@@ -884,7 +912,7 @@ impl Engine {
         let open: HashSet<String> = self.torrents.hold().keys().map(InfoHash::to_string).collect();
         let root = self.root.clone();
         let victims = tokio::task::spawn_blocking(move || {
-            cache_victims(scan_cache(&root), limit, max_age, &busy, &open)
+            cache_victims(evictable(&root), limit, max_age, &busy, &open)
         })
         .await
         .unwrap_or_default();
@@ -896,7 +924,7 @@ impl Engine {
         self.torrents
             .hold()
             .iter()
-            .filter(|(_, e)| e.active.load(Ordering::SeqCst) > 0)
+            .filter(|(_, e)| e.in_use())
             .map(|(hash, _)| hash.to_string())
             .collect()
     }
@@ -909,18 +937,18 @@ impl Engine {
         let mut freed = 0;
         for victim in victims {
             // A folder of another name can't belong to an open torrent.
-            let open = if let Ok(hash) = victim.name.parse::<InfoHash>() {
-                let mut torrents = self.torrents.hold();
-                match torrents.get(&hash) {
-                    Some(e) if e.active.load(Ordering::SeqCst) > 0 => continue,
-                    Some(_) => torrents.remove(&hash),
-                    None => None,
-                }
-            } else {
-                None
+            let hash = victim.name.parse::<InfoHash>().ok();
+            let _closed = match hash.map(|hash| self.lock_closed(hash)) {
+                Some(None) => continue,
+                Some(guard) => guard,
+                None => None,
             };
-            if let Some(entry) = open {
-                self.close(entry).await;
+            if let Some(hash) = hash {
+                if let Some(entry) = self.take_unused(hash, |_| true) {
+                    self.close(entry).await;
+                } else if self.torrents.hold().contains_key(&hash) {
+                    continue;
+                }
             }
             let path = victim.path.clone();
             if tokio::task::spawn_blocking(move || remove_folder(&path)).await.unwrap_or(false) {
@@ -990,6 +1018,12 @@ fn scan_cache(root: &FsPath) -> Vec<CachedTorrent> {
             CachedTorrent { name, path: e.path(), size, last_used }
         })
         .collect()
+}
+
+/// The cached torrents no unfinished download needs (see [`keep`]).
+fn evictable(root: &FsPath) -> Vec<CachedTorrent> {
+    let kept = KEPT.hold().clone();
+    scan_cache(root).into_iter().filter(|t| !kept.contains(&t.name)).collect()
 }
 
 /// The cached torrents to delete:
@@ -1181,8 +1215,7 @@ fn parse_range(header: &HeaderValue, len: u64) -> Option<std::ops::Range<u64>> {
 /// is starved of pieces.
 struct Tracked {
     inner: Box<dyn AsyncRead + Send + Unpin>,
-    active: Arc<AtomicUsize>,
-    last_used: Arc<Mutex<Instant>>,
+    _in_use: InUse,
     readahead: Option<Arc<Readahead>>,
     id: u64,
     position: u64,
@@ -1226,8 +1259,6 @@ impl AsyncRead for Tracked {
 
 impl Drop for Tracked {
     fn drop(&mut self) {
-        self.active.fetch_sub(1, Ordering::SeqCst);
-        *self.last_used.hold() = Instant::now();
         if let Some(readahead) = &self.readahead {
             readahead.readers.hold().remove(&self.id);
         }
@@ -1351,11 +1382,11 @@ async fn serve_file(
     // reopen it with the trackers carried in the URL.
     let trackers = trackers_from_query(query.as_deref());
     let handle = engine.torrent(hash, trackers, Some(file), None, false).await?;
+    let in_use = engine.hold_open(hash)?;
     let files = file_list(&handle);
     let (_, info) = pick_file(&files, Some(file))?;
     engine.prepare(&handle, file, false).await?;
     let readahead = engine.watch(hash, &handle, file);
-    let (active, last_used) = engine.counters(hash).ok_or(TorrentError::Closed)?;
     let mut reader = handle.clone().stream(file).await.map_err(|e| TorrentError::Read(Cause::new(e)))?;
     // A player is waiting on this response: its pieces come before any
     // read-ahead.
@@ -1389,11 +1420,9 @@ async fn serve_file(
             }
         };
 
-    active.fetch_add(1, Ordering::SeqCst);
     let tracked = Tracked {
         inner: body,
-        active,
-        last_used,
+        _in_use: in_use,
         readahead: if background { None } else { readahead },
         id: next_reader_id(),
         position: start,
@@ -1503,5 +1532,18 @@ mod tests {
     fn no_limits_keep_everything() {
         let all = vec![cached("a", 1 << 40, 365)];
         assert!(victims(all, None, None, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn an_unfinished_download_stays_in_the_cache() {
+        let dir = crate::util::TestDir::new("kept");
+        let (kept, other) = ("a".repeat(40), "b".repeat(40));
+        for name in [&kept, &other] {
+            std::fs::create_dir(dir.0.join(name)).unwrap();
+        }
+        keep(vec![kept.parse().unwrap()]);
+        let names: Vec<String> = evictable(&dir.0).into_iter().map(|t| t.name).collect();
+        keep(Vec::new());
+        assert_eq!(names, [other]);
     }
 }

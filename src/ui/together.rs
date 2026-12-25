@@ -107,7 +107,7 @@ fn password_pill(password: Secret, size: f32) -> Widget {
             .child(row(vec![
                 super::tooltip::tooltip("Password", icon(icons::lock(), 13.0, MUTED)),
                 hgap(7.0),
-                text(value, size, FontWeight::W600, TEXT).max_lines(Some(1)).into(),
+                Flexible::new(line(value, size, FontWeight::W600, TEXT)).into(),
                 hgap(4.0),
                 tool(
                     if shown { icons::eye_closed() } else { icons::eye() },
@@ -269,9 +269,11 @@ fn members(app: &App, width: f32) -> Widget {
             tools.push(tool(icons::crown(), "Make host", move || promote.together_set_role(id, Role::Host)));
             tools.push(tool(icons::x(), "Remove from the room", move || kick.together_kick(id)));
         }
-        if !tools.is_empty() {
+        // On a phone the buttons would leave no room for the name.
+        let below = width < 420.0 && tools.len() > 2;
+        if !tools.is_empty() && !below {
             line.push(Spacer::new().into());
-            line.extend(tools);
+            line.append(&mut tools);
         }
         rows.push(
             SizedBox::new()
@@ -279,6 +281,9 @@ fn members(app: &App, width: f32) -> Widget {
                 .child(hrow(line).cross_axis_alignment(CrossAxisAlignment::Center))
                 .into(),
         );
+        if below {
+            rows.push(row(tools).into());
+        }
         rows.push(gap(6.0));
     }
     col(rows).into()
@@ -308,7 +313,8 @@ fn line_actions(app: &App, line: &ChatLine) -> Widget {
     };
     let app = app.clone();
     Builder::new(move |_| {
-        let shown = HOVERED_LINE.with(|h| h.get()) == Some(mid) || EDITING.with(|e| e.get()) == Some(mid);
+        // A finger cannot hover: phones always show the buttons.
+        let shown = MOBILE || HOVERED_LINE.with(|h| h.get()) == Some(mid) || EDITING.with(|e| e.get()) == Some(mid);
         if !shown {
             // Same width either way, so text doesn't reflow on hover.
             return SizedBox::new().width(if mine { 56.0 } else { 28.0 }).height(1.0).into();
@@ -344,11 +350,14 @@ fn chat_row(app: Option<&App>, line: &ChatLine, width: f32) -> Widget {
             let mut body = vec![
                 text(clock(line.at), 11.0, FontWeight::W500, FAINT).into(),
                 hgap(6.0),
-                text(
-                    from.clone(),
-                    12.5,
-                    FontWeight::W700,
-                    if line.mine { ACCENT } else { role_color(line.role).with_alpha_if_faint() },
+                ConstrainedBox::new(
+                    Constraints::new(0.0, width * 0.35, 0.0, f32::INFINITY),
+                    crate::theme::line(
+                        from.clone(),
+                        12.5,
+                        FontWeight::W700,
+                        if line.mine { ACCENT } else { role_color(line.role).with_alpha_if_faint() },
+                    ),
                 )
                 .into(),
                 hgap(8.0),
@@ -663,7 +672,8 @@ pub fn player_panel(app: &App) -> Widget {
                 .color(Color::rgba(24, 24, 24, 245))
                 .border_radius(BorderRadius::all(Radius::circular(16.0))),
         )
-        .child(room_view(app, WIDTH - 28.0, 220.0))
+        // Taller than a small window: the panel then scrolls.
+        .child(SingleChildScrollView::new(room_view(app, WIDTH - 28.0, 220.0)))
         .into()
 }
 
@@ -726,24 +736,30 @@ fn panel_title(glyph: Glyph, title: &str, subtitle: &str) -> Widget {
     .into()
 }
 
+/// Text with a button to its right, or under it when the card is narrow.
+fn with_action(width: f32, body: Widget, action: Widget) -> Widget {
+    let content: Widget = if width < 480.0 {
+        col(vec![body, gap(14.0), action]).into()
+    } else {
+        hrow(vec![Expanded::new(body).into(), hgap(16.0), action])
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into()
+    };
+    card(content).width(width).into()
+}
+
 /// Signed out: rooms need an account.
 fn sign_in_first(app: &App, width: f32) -> Widget {
     let go = app.clone();
-    card(
-        hrow(vec![
-            Expanded::new(panel_title(
-                icons::log_in(),
-                "Sign in to watch together",
-                "Rooms show everyone by their account name",
-            ))
-            .into(),
-            hgap(16.0),
-            button("Sign in", Tone::Primary, move || go.go(crate::state::Route::Account)),
-        ])
-        .cross_axis_alignment(CrossAxisAlignment::Center),
+    with_action(
+        width,
+        panel_title(
+            icons::log_in(),
+            "Sign in to watch together",
+            "Rooms show everyone by their account name",
+        ),
+        button("Sign in", Tone::Primary, move || go.go(crate::state::Route::Account)),
     )
-    .width(width)
-    .into()
 }
 
 /// Not in a room: create one or join one.
@@ -821,16 +837,11 @@ fn lobby(app: &App, width: f32) -> Widget {
     if connecting {
         let cancel = app.clone();
         children.push(
-            card(
-                hrow(vec![
-                    text("Connecting to the room…", 14.0, FontWeight::W600, TEXT).into(),
-                    Spacer::new().into(),
-                    button("Cancel", Tone::Neutral, move || cancel.together_leave()),
-                ])
-                .cross_axis_alignment(CrossAxisAlignment::Center),
-            )
-            .width(width)
-            .into(),
+            with_action(
+                width,
+                text("Connecting to the room…", 14.0, FontWeight::W600, TEXT).into(),
+                button("Cancel", Tone::Neutral, move || cancel.together_leave()),
+            ),
         );
     } else if side_by_side {
         children.push(
@@ -851,9 +862,8 @@ fn room_header(app: &App, width: f32) -> Widget {
         .together
         .state
         .read(|s| (s.room.clone(), s.role, s.password.clone(), s.link.clone(), s.members.len()));
-    let mut actions: Vec<Widget> = Vec::new();
     let leave = app.clone();
-    actions.push(button("Leave room", Tone::Ghost, move || leave.together_leave()));
+    let action = button("Leave room", if width < 480.0 { Tone::Neutral } else { Tone::Ghost }, move || leave.together_leave());
 
     let people = format!("{count} {}", if count == 1 { "person" } else { "people" });
     let mut facts: Vec<Widget> = vec![super::tooltip::tooltip(
@@ -872,62 +882,53 @@ fn room_header(app: &App, width: f32) -> Widget {
     let mut info: Vec<Widget> = vec![
         text("ROOM CODE", 10.5, FontWeight::W700, FAINT).into(),
         gap(4.0),
-        hrow(vec![
+        Wrap::new(vec![
             text(room.clone(), 30.0, FontWeight::W800, ACCENT).into(),
             hgap(6.0),
             copy_code(&room),
             hgap(10.0),
             badge(role, true),
         ])
-        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .cross_axis_alignment(WrapCrossAlignment::Center)
         .into(),
         gap(8.0),
-        hrow(facts).cross_axis_alignment(CrossAxisAlignment::Center).into(),
+        Wrap::new(facts).run_spacing(6.0).cross_axis_alignment(WrapCrossAlignment::Center).into(),
     ];
     if link == Link::Reconnecting {
         info.push(gap(6.0));
         info.push(text("Reconnecting to the room…", 12.5, FontWeight::W600, ACCENT).into());
     }
-    card(
-        hrow(vec![
-            Expanded::new(col(info).cross_axis_alignment(CrossAxisAlignment::Start)).into(),
-            hrow(actions).cross_axis_alignment(CrossAxisAlignment::Center).into(),
-        ])
-        .cross_axis_alignment(CrossAxisAlignment::Center),
-    )
-    .width(width)
-    .into()
+    with_action(width, col(info).cross_axis_alignment(CrossAxisAlignment::Start).into(), action)
 }
 
 fn now_playing(app: &App, width: f32) -> Widget {
+    let narrow = width < 480.0;
     let (now, role) = app.together.state.read(|s| (s.now_playing.clone(), s.role));
-    let body: Vec<Widget> = match now {
+    match now {
         Some(now) => {
             let watch = app.clone();
             let mut lines = vec![
                 text("NOW PLAYING", 10.5, FontWeight::W700, FAINT).into(),
                 gap(6.0),
-                text(now.title.clone(), 18.0, FontWeight::W700, TEXT).max_lines(Some(1)).into(),
+                line(now.title.clone(), 18.0, FontWeight::W700, TEXT),
             ];
             if !now.episode.is_empty() {
                 lines.push(gap(2.0));
-                lines.push(text(now.episode.clone(), 13.0, FontWeight::W500, MUTED).max_lines(Some(1)).into());
+                lines.push(line(now.episode.clone(), 13.0, FontWeight::W500, MUTED));
             }
             if !now.facts.is_empty() {
                 lines.push(gap(2.0));
                 lines.push(text(now.facts.clone(), 12.0, FontWeight::W400, FAINT).into());
             }
             // Poster, button and gaps take this much of the card.
-            let bar = (width - 40.0 - 64.0 - 16.0 - 16.0 - 110.0).clamp(140.0, 520.0);
+            let bar = (width - 40.0 - 64.0 - 16.0 - if narrow { 0.0 } else { 126.0 }).clamp(120.0, 520.0);
             lines.push(gap(12.0));
             lines.push(position_line(app, bar));
-            vec![
-                super::widgets::net_image(now.poster.as_deref(), 64.0, 96.0, 8.0, 185, &now.title),
-                hgap(16.0),
-                Expanded::new(col(lines).cross_axis_alignment(CrossAxisAlignment::Start)).into(),
-                hgap(16.0),
-                icon_text_button(icons::play(), "Watch", Tone::Primary, move || watch.together_watch()),
-            ]
+            let poster = super::widgets::net_image(now.poster.as_deref(), 64.0, 96.0, 8.0, 185, &now.title);
+            let info = Expanded::new(col(lines).cross_axis_alignment(CrossAxisAlignment::Start)).into();
+            let about = hrow(vec![poster, hgap(16.0), info]).cross_axis_alignment(CrossAxisAlignment::Center);
+            let play = icon_text_button(icons::play(), "Watch", Tone::Primary, move || watch.together_watch());
+            with_action(width, about.into(), play)
         }
         None => {
             let hint = if role.controls() {
@@ -935,23 +936,19 @@ fn now_playing(app: &App, width: f32) -> Widget {
             } else {
                 "Waiting for the host to pick something. It opens for you as soon as they do."
             };
-            let mut children: Vec<Widget> = vec![
-                Expanded::new(col(vec![
-                    text("NOTHING PLAYING YET", 10.5, FontWeight::W700, FAINT).into(),
-                    gap(6.0),
-                    text(hint, 13.5, FontWeight::W500, MUTED).into(),
-                ]))
-                .into(),
-            ];
-            if role.controls() {
-                let browse = app.clone();
-                children.push(hgap(16.0));
-                children.push(button("Browse", Tone::Primary, move || browse.go(crate::state::Route::Board)));
+            let body: Widget = col(vec![
+                text("NOTHING PLAYING YET", 10.5, FontWeight::W700, FAINT).into(),
+                gap(6.0),
+                text(hint, 13.5, FontWeight::W500, MUTED).into(),
+            ])
+            .into();
+            if !role.controls() {
+                return card(body).width(width).into();
             }
-            children
+            let browse = app.clone();
+            with_action(width, body, button("Browse", Tone::Primary, move || browse.go(crate::state::Route::Board)))
         }
-    };
-    card(hrow(body).cross_axis_alignment(CrossAxisAlignment::Center)).width(width).into()
+    }
 }
 
 thread_local! {
@@ -998,7 +995,8 @@ fn position_line(app: &App, width: f32) -> Widget {
             state.push(hgap(10.0));
             state.push(text(format!("{} left", crate::util::format_time(left)), 12.5, FontWeight::W400, FAINT).into());
         }
-        let mut lines = vec![row(state).into()];
+        let mut lines: Vec<Widget> =
+            vec![Wrap::new(state).run_spacing(4.0).cross_axis_alignment(WrapCrossAlignment::Center).into()];
         if let Some(duration) = clock.duration {
             let fraction = (at / duration).clamp(0.0, 1.0) as f32;
             lines.push(gap(8.0));

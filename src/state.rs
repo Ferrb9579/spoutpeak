@@ -186,8 +186,17 @@ pub enum Route {
     Settings,
     Together,
     Account,
+    /// Phones only: the list of screens without a tab of their own.
+    More,
     Detail,
     Player,
+}
+
+impl Route {
+    /// Screens a phone lists under its "More" tab.
+    pub fn is_under_more(self) -> bool {
+        matches!(self, Self::Downloads | Self::Together | Self::Addons | Self::Settings | Self::Account)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -601,12 +610,15 @@ pub struct Controllers {
     pub search_results: ScrollController,
     pub detail: ScrollController,
     pub streams: ScrollController,
+    /// The episode list when it has a column of its own on a phone.
+    pub episodes: ScrollController,
     pub sync_list: ScrollController,
     /// The player's audio / subtitle / speed panels.
     pub player_menu: ScrollController,
     pub season_search: TextEditingController,
     /// Name of a new playlist (Library page and detail page).
     pub playlist_name: TextEditingController,
+    pub playlist_focus: FocusNode,
     pub season_list: ScrollController,
     pub spotlight_search: TextEditingController,
     pub spotlight_list: ScrollController,
@@ -644,10 +656,12 @@ impl Controllers {
             search_results: ScrollController::new(),
             detail: ScrollController::new(),
             streams: ScrollController::new(),
+            episodes: ScrollController::new(),
             sync_list: ScrollController::new(),
             player_menu: ScrollController::new(),
             season_search: TextEditingController::new(),
             playlist_name: TextEditingController::new(),
+            playlist_focus: FocusNode::new(),
             season_list: ScrollController::new(),
             spotlight_search: TextEditingController::new(),
             spotlight_list: ScrollController::new(),
@@ -792,7 +806,13 @@ impl App {
                 app.load_board();
             });
         }
+        // Before the torrent engine's first cleanup.
+        self.keep_unfinished_torrents();
         self.start_streaming();
+        background("clean-caches", || {
+            crate::images::clean_cache();
+            crate::player::alignment::clean_cache();
+        });
         self.refresh_account();
         self.downloads.peek(|list| crate::downloads::clean_staging(list));
         self.resume_interrupted_downloads();
@@ -835,7 +855,9 @@ impl App {
     pub fn go(&self, route: Route) {
         tracing::info!(?route, "Navigating");
         self.leave_player_if_needed();
-        self.route.set(vec![route]);
+        // Phones reach these through the More tab, so back returns there.
+        let stack = if crate::theme::MOBILE && route.is_under_more() { vec![Route::More, route] } else { vec![route] };
+        self.route.set(stack);
         self.controllers.focus.request_focus();
         match route {
             Route::Discover => self.ensure_discover(),

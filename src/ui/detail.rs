@@ -10,8 +10,7 @@ use incular::controls::{Button, ButtonStyle, StateColor};
 use incular::widgets::{HitTestBehavior, StackFit};
 use std::rc::Rc;
 
-/// Phones get the narrowest common phone width (360 dp).
-const PANEL_WIDTH: f32 = if MOBILE { 360.0 } else { 460.0 };
+const PANEL_WIDTH: f32 = 460.0;
 const PANEL_INNER: f32 = PANEL_WIDTH - 40.0;
 
 /// Frosted-glass fills (over the blurred panel).
@@ -52,7 +51,7 @@ fn list_button(child: Widget, width: f32, selected: bool, on_click: impl Fn() + 
         .into()
 }
 
-fn info_pane(app: &App, meta: &Meta, loading: bool, failure: Option<&str>) -> Widget {
+fn info_pane(app: &App, meta: &Meta, loading: bool, failure: Option<&str>, below: Option<(f32, Option<Widget>)>) -> Widget {
     let mut facts: Vec<String> = Vec::new();
     facts.extend(meta.release_line());
     facts.extend(meta.runtime.clone());
@@ -60,11 +59,16 @@ fn info_pane(app: &App, meta: &Meta, loading: bool, failure: Option<&str>) -> Wi
         facts.push(format!("IMDb {rating}"));
     }
     let mut children: Vec<Widget> = vec![
-        text(meta.title(), if MOBILE { 30.0 } else { 38.0 }, FontWeight::W700, TEXT).into(),
-        gap(10.0),
-        text(facts.join("   ·   "), 14.0, FontWeight::W500, MUTED).into(),
+        text(meta.title(), if MOBILE { 24.0 } else { 38.0 }, FontWeight::W700, TEXT).into(),
+        gap(if MOBILE { 6.0 } else { 10.0 }),
+        text(facts.join(if MOBILE { "  ·  " } else { "   ·   " }), if MOBILE { 13.0 } else { 14.0 },
+            FontWeight::W500, MUTED).into(),
     ];
-    if !meta.genres.is_empty() {
+    if MOBILE && !meta.genres.is_empty() {
+        children.push(gap(6.0));
+        children.push(text(meta.genres.iter().take(3).cloned().collect::<Vec<_>>().join(", "), 13.0,
+            FontWeight::W400, FAINT).into());
+    } else if !meta.genres.is_empty() {
         children.push(gap(14.0));
         children.push(
             Wrap::new(meta.genres.iter().take(6).map(|genre| {
@@ -83,24 +87,36 @@ fn info_pane(app: &App, meta: &Meta, loading: bool, failure: Option<&str>) -> Wi
         );
     }
 
+    // Phones: the poster beside the title, and everything else under both.
+    if MOBILE {
+        let poster = net_image(meta.poster.as_deref(), 112.0, 168.0, 12.0, 342, meta.title());
+        let title = col(std::mem::take(&mut children)).cross_axis_alignment(CrossAxisAlignment::Stretch);
+        children.push(
+            hrow(vec![poster, hgap(16.0), Expanded::new(title).into()])
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into(),
+        );
+    }
+
     let in_library = app.in_library(meta.id());
     let watched = app.is_watched(meta.id());
     let status = app.watch_status(meta.id());
     let mut actions: Vec<Widget> = vec![{
         let (app, meta) = (app.clone(), meta.clone());
-        icon_text_button(
-            if in_library { icons::check() } else { icons::plus() },
-            if in_library { "In library" } else { "Add to library" },
-            if in_library { Tone::Glass } else { Tone::Primary },
-            move || app.toggle_library(&meta),
-        )
+        let glyph = if in_library { icons::check() } else { icons::plus() };
+        let label = if in_library { "In library" } else { "Add to library" };
+        let tone = if in_library { Tone::Glass } else { Tone::Primary };
+        let toggle = move || app.toggle_library(&meta);
+        match &below {
+            Some((width, _)) => wide_button(glyph, label, tone, *width, toggle),
+            None => icon_text_button(glyph, label, tone, toggle),
+        }
     }];
     {
         let (app, meta) = (app.clone(), meta.clone());
-        actions.push(icon_text_button(
+        actions.push(action(
             if watched { icons::check_circle() } else { icons::eye() },
-            if watched { "Watched" } else { "Mark as watched" },
-            Tone::Glass,
+            if watched { "Watched" } else if MOBILE { "Not watched" } else { "Mark as watched" },
             move || app.toggle_watched(&meta),
         ));
     }
@@ -112,7 +128,7 @@ fn info_pane(app: &App, meta: &Meta, loading: bool, failure: Option<&str>) -> Wi
         ),
         (DetailPanel::Playlists, icons::playlist(), "Playlists"),
     ] {
-        actions.push(icon_text_button(glyph, label, Tone::Glass, move || {
+        actions.push(action(glyph, label, move || {
             DETAIL_PANEL.with(|open| {
                 let next = if open.get_untracked() == Some(panel) { None } else { Some(panel) };
                 open.set(next);
@@ -127,23 +143,28 @@ fn info_pane(app: &App, meta: &Meta, loading: bool, failure: Option<&str>) -> Wi
         .filter(|id| !id.is_empty());
     if let Some(id) = trailer {
         let app = app.clone();
-        actions.push(button("Trailer", Tone::Glass, move || {
+        let play = move || {
             app.play_stream(&Stream {
                 yt_id: Some(id.clone()),
                 ..Stream::default()
             })
-        }));
+        };
+        actions.push(if MOBILE { action(icons::play_circle(), "Trailer", play) } else { button("Trailer", Tone::Glass, play) });
     }
     // The page shows the art only blurred; this opens it sharp.
     if let Some(art) = meta.background.clone().or_else(|| meta.poster.clone()).filter(|u| u.starts_with("http")) {
         let app = app.clone();
-        actions.push(super::tooltip::tooltip(
-            "View artwork",
-            small_icon_button(icons::maximize(), None, Tone::Glass, move || { app.artwork_view.set(Some(art.clone())); })
-                .accessibility_label("View artwork"),
-        ));
+        let view = move || { app.artwork_view.set(Some(art.clone())); };
+        actions.push(if MOBILE {
+            action(icons::maximize(), "Artwork", view)
+        } else {
+            super::tooltip::tooltip(
+                "View artwork",
+                small_icon_button(icons::maximize(), None, Tone::Glass, view).accessibility_label("View artwork"),
+            )
+        });
     }
-    if meta.id().starts_with("tt") {
+    if meta.id().starts_with("tt") && !MOBILE {
         let url = format!("https://www.imdb.com/title/{}/", meta.id());
         let app = app.clone();
         actions.push(button("IMDb", Tone::Glass, move || {
@@ -154,8 +175,16 @@ fn info_pane(app: &App, meta: &Meta, loading: bool, failure: Option<&str>) -> Wi
         }));
     }
     children.push(gap(22.0));
-    children.push(Wrap::new(actions).spacing(10.0).run_spacing(10.0)
-        .cross_axis_alignment(WrapCrossAlignment::Center).into());
+    if MOBILE {
+        let secondary = actions.split_off(1);
+        children.push(col(actions).cross_axis_alignment(CrossAxisAlignment::Stretch).into());
+        children.push(gap(14.0));
+        children.push(hrow(secondary.into_iter().map(|a| Expanded::new(a).into()).collect())
+            .cross_axis_alignment(CrossAxisAlignment::Start).into());
+    } else {
+        children.push(Wrap::new(actions).spacing(10.0).run_spacing(10.0)
+            .cross_axis_alignment(WrapCrossAlignment::Center).into());
+    }
     children.push(detail_panel(app, meta));
 
     if loading {
@@ -175,13 +204,14 @@ fn info_pane(app: &App, meta: &Meta, loading: bool, failure: Option<&str>) -> Wi
     if let Some(description) = &meta.description {
         children.push(gap(22.0));
         children.push(
-            TextStyle::new()
-                .font_size(15.0)
-                .color(Color::rgba(222, 222, 222, 255))
-                .line_height_absolute(23.0)
-                .pipe(|style| Text::new(description.clone()).style(style))
-                .into(),
+            if MOBILE { synopsis(meta.id(), description) } else { description_text(description).into() },
         );
+    }
+    let mut sections: Vec<Widget> = Vec::new();
+    if let Some((_, Some(below))) = below {
+        // It has margins of its own, with strips that reach past them.
+        let above = col(std::mem::take(&mut children)).cross_axis_alignment(CrossAxisAlignment::Stretch);
+        sections.extend([inset(above), gap(24.0), below, gap(8.0)]);
     }
     for (label, people) in [
         ("Cast", &meta.cast),
@@ -204,13 +234,11 @@ fn info_pane(app: &App, meta: &Meta, loading: bool, failure: Option<&str>) -> Wi
         }
     }
 
-    // Phones: a smaller poster above the details, so the title gets the
-    // full width.
     let layout: Widget = if MOBILE {
-        let poster = net_image(meta.poster.as_deref(), 120.0, 180.0, 12.0, 342, meta.title());
+        sections.push(inset(col(children).cross_axis_alignment(CrossAxisAlignment::Stretch)));
         Padding::new(
-            EdgeInsets::only(24.0, 0.0, 24.0, 24.0),
-            col([vec![poster, gap(20.0)], children].concat()),
+            EdgeInsets::only(0.0, 0.0, 0.0, 32.0),
+            col(sections).cross_axis_alignment(CrossAxisAlignment::Stretch),
         )
         .into()
     } else {
@@ -230,6 +258,66 @@ fn info_pane(app: &App, meta: &Meta, loading: bool, failure: Option<&str>) -> Wi
     )
 }
 
+fn description_text(description: &str) -> Text {
+    TextStyle::new()
+        .font_size(15.0)
+        .color(Color::rgba(222, 222, 222, 255))
+        .line_height_absolute(23.0)
+        .pipe(|style| Text::new(description.to_owned()).style(style))
+}
+
+/// Phones: the first lines of the description; a tap shows the rest. It
+/// keeps the episodes and streams within reach.
+fn synopsis(id: &str, description: &str) -> Widget {
+    let (id, description) = (id.to_owned(), description.to_owned());
+    Builder::new(move |_| {
+        let expanded = SYNOPSIS_OPEN.with(|open| open.get().as_ref() == Some(&id));
+        let body = description_text(&description);
+        let body = if expanded {
+            body
+        } else {
+            body.max_lines(Some(3)).overflow(TextOverflow::Ellipsis)
+        };
+        let id = id.clone();
+        GestureDetector::new(body)
+            .behavior(HitTestBehavior::Opaque)
+            .on_tap(move || {
+                SYNOPSIS_OPEN.with(|open| open.set((!expanded).then(|| id.clone())));
+            })
+            .into()
+    })
+    .into()
+}
+
+/// One of the title's buttons: a pill, or on phones an icon over its name
+/// so that all of them fit in one row.
+fn action(glyph: Glyph, label: &str, on_click: impl Fn() + 'static) -> Widget {
+    if !MOBILE {
+        return icon_text_button(glyph, label, Tone::Glass, on_click);
+    }
+    let content = Column::new(vec![
+        icon(glyph, 22.0, TEXT),
+        gap(6.0),
+        // Five share the width, so large text grows only a little here.
+        MediaQuery::with_clamped_text_scaling(
+            0.8,
+            1.1,
+            text(label, 11.5, FontWeight::W500, MUTED)
+                .align(TextAlign::Center)
+                .max_lines(Some(2))
+                .overflow(TextOverflow::Ellipsis),
+        ),
+    ])
+    .main_axis_size(MainAxisSize::Min)
+    .cross_axis_alignment(CrossAxisAlignment::Center);
+    Widget::from(
+        GestureDetector::new(Padding::new(EdgeInsets::symmetric(0.0, 8.0), content))
+            .behavior(HitTestBehavior::Opaque)
+            .on_tap(on_click),
+    )
+    .accessibility_label(label)
+}
+
 /// The pickers that open under the title's buttons.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DetailPanel {
@@ -238,7 +326,17 @@ enum DetailPanel {
 }
 
 thread_local! {
+    /// The title whose whole description is shown on a phone.
+    static SYNOPSIS_OPEN: Signal<Option<String>> = Signal::new(None);
     static DETAIL_PANEL: Signal<Option<DetailPanel>> = Signal::new(None);
+}
+
+/// Opens the status picker, or the playlists.
+#[cfg(test)]
+pub(super) fn open_picker(playlists: bool) {
+    DETAIL_PANEL.with(|open| {
+        open.set(Some(if playlists { DetailPanel::Playlists } else { DetailPanel::Status }));
+    });
 }
 
 pub(super) fn status_glyph(status: WatchStatus) -> Glyph {
@@ -261,7 +359,7 @@ fn pick(glyph: Glyph, label: String, selected: bool, on_click: impl Fn() + 'stat
     Button::with_child(row(vec![
         icon(glyph, 14.0, foreground),
         hgap(6.0),
-        text(label, 12.5, FontWeight::W600, foreground).into(),
+        Flexible::new(line(label, 12.5, FontWeight::W600, foreground)).into(),
     ]))
     .style(ButtonStyle {
         background: Some(background),
@@ -337,9 +435,11 @@ fn detail_panel(app: &App, meta: &Meta) -> Widget {
             }
             children.push(
                 row(vec![
-                    input(&app.controllers.playlist_name, "New playlist", 220.0, move |_| create(&submit.0, &submit.1))
-                        .size(Size::new(220.0, 32.0))
-                        .into(),
+                    Flexible::new(
+                        input(&app.controllers.playlist_name, "New playlist", 220.0, move |_| create(&submit.0, &submit.1))
+                            .size(Size::new(220.0, 32.0)),
+                    )
+                    .into(),
                     hgap(8.0),
                     small_icon_button(icons::plus(), Some("Create"), Tone::Glass, move || create(&click.0, &click.1)),
                 ])
@@ -369,7 +469,7 @@ trait Pipe: Sized {
 }
 impl<T> Pipe for T {}
 
-fn stream_tile(app: &App, stream: &Stream) -> Widget {
+fn stream_tile(inner: f32, app: &App, stream: &Stream) -> Widget {
     let badge = match stream.source() {
         StreamSource::Torrent { .. } => "P2P",
         StreamSource::YouTube(_) => "YouTube",
@@ -378,8 +478,8 @@ fn stream_tile(app: &App, stream: &Stream) -> Widget {
         StreamSource::Unsupported => "Unsupported",
     };
     let headline = stream.headline();
-    let headline = if headline.is_empty() { "Stream".to_owned() } else { headline.replace('\n', " ") };
-    let details = stream.details();
+    let headline = if headline.is_empty() { "Stream".to_owned() } else { flags_as_codes(&headline.replace('\n', " ")) };
+    let details = flags_as_codes(&stream.details());
     let parts = super::stream_details::split(&details);
     let mut lines: Vec<Widget> = vec![
         hrow(vec![
@@ -416,7 +516,7 @@ fn stream_tile(app: &App, stream: &Stream) -> Widget {
     );
     // The download button sits beside the tile, not inside it: a tap on a
     // nested button would also reach the tile's own gesture detector.
-    let tile_width = if downloadable { PANEL_INNER - DOWNLOAD_BUTTON - 8.0 } else { PANEL_INNER };
+    let tile_width = if downloadable { inner - DOWNLOAD_BUTTON - 8.0 } else { inner };
     let (play, play_stream) = (app.clone(), stream.clone());
     // The full, untruncated text on hover.
     let full = if details.is_empty() { headline } else { format!("{headline}
@@ -438,6 +538,18 @@ fn stream_tile(app: &App, stream: &Stream) -> Widget {
     ])
     .cross_axis_alignment(CrossAxisAlignment::Center)
     .into()
+}
+
+/// Flag emoji as country codes ("GB"): many system fonts have no flags, and
+/// draw empty boxes.
+fn flags_as_codes(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| match ch {
+            '\u{1F1E6}'..='\u{1F1FF}' => char::from(b'A' + (ch as u32 - 0x1F1E6) as u8),
+            _ => ch,
+        })
+        .collect()
 }
 
 /// Release names like `Movie.2025.1080p.WEBRip-GROUP` have no spaces, so
@@ -480,9 +592,32 @@ fn side_button(child: Widget, on_click: impl Fn() + 'static) -> Widget {
         .into()
 }
 
-fn streams_pane(app: &App, groups: &[StreamGroup], video: &Video, is_series: bool) -> Widget {
+/// The list of episodes or streams. Phones show it as part of the page,
+/// which does the scrolling.
+///
+/// On phones everything but the child at `strip`, which scrolls sideways,
+/// stays inside the page's margins.
+fn pane(app: &App, children: Vec<Widget>, strip: Option<usize>) -> Widget {
+    if MOBILE {
+        let children = children
+            .into_iter()
+            .enumerate()
+            .map(|(index, child)| if strip == Some(index) { child } else { inset(child) })
+            .collect();
+        return col(children).into();
+    }
+    smooth(
+        &app.controllers.streams,
+        SingleChildScrollView::new(Padding::new(EdgeInsets::all(20.0), col(children)))
+            .physics(motion::APP_SCROLLED)
+            .controller(app.controllers.streams.clone()),
+    )
+}
+
+fn streams_pane(inner: f32, app: &App, groups: &[StreamGroup], video: &Video, is_series: bool) -> Widget {
     let mut children: Vec<Widget> = Vec::new();
-    if is_series {
+    let mut strip = None;
+    if is_series && !MOBILE {
         let app = app.clone();
         children.push(
             row(vec![
@@ -491,7 +626,7 @@ fn streams_pane(app: &App, groups: &[StreamGroup], video: &Video, is_series: boo
                 }),
                 hgap(12.0),
                 SizedBox::new()
-                    .width(PANEL_INNER - 130.0)
+                    .width(inner - 130.0)
                     .child(line(video.label(), 13.5, FontWeight::W600, TEXT))
                     .into(),
             ])
@@ -537,7 +672,7 @@ fn streams_pane(app: &App, groups: &[StreamGroup], video: &Video, is_series: boo
             .into(),
         );
         children.push(gap(6.0));
-        children.push(stream_tile(app, stream));
+        children.push(stream_tile(inner, app, stream));
         children.push(gap(16.0));
     }
 
@@ -572,15 +707,10 @@ fn streams_pane(app: &App, groups: &[StreamGroup], video: &Video, is_series: boo
                 quality == option,
                 move || app.detail.write(|d| d.quality = option),
             ));
-            chips.push(hgap(6.0));
         }
-        children.push(
-            SizedBox::new()
-                .width(PANEL_INNER)
-                .height(32.0)
-                .child(horizontal_scroller(&app.controllers.row("chips:quality"), row(chips)))
-                .into(),
-        );
+        strip = Some(children.len());
+        let chips = chip_strip(app, "chips:quality", 32.0, 6.0, chips);
+        children.push(SizedBox::new().width(inner + EDGE * 2.0).child(chips).into());
         children.push(gap(14.0));
     }
     let mut total = 0;
@@ -599,14 +729,14 @@ fn streams_pane(app: &App, groups: &[StreamGroup], video: &Video, is_series: boo
             children.push(text(group.addon_name.clone(), 12.0, FontWeight::W600, FAINT).into());
             children.push(gap(6.0));
             for stream in streams {
-                children.push(stream_tile(app, stream));
+                children.push(stream_tile(inner, app, stream));
                 children.push(gap(8.0));
             }
             children.push(gap(8.0));
         }
     }
     let asking = format!("Asking {loading} addon{}…", if loading == 1 { "" } else { "s" });
-    if loading > 0 && total == 0 {
+    if loading > 0 && total == 0 && !MOBILE {
         // Nothing to list yet: the spinner takes the middle of the panel.
         return Padding::all(
             20.0,
@@ -617,7 +747,7 @@ fn streams_pane(app: &App, groups: &[StreamGroup], video: &Video, is_series: boo
     }
     if loading > 0 {
         children.push(gap(8.0));
-        children.push(SizedBox::new().width(PANEL_INNER).child(Align::new(Alignment::CENTER, loading_line(asking))).into());
+        children.push(SizedBox::new().width(inner).child(Align::new(Alignment::CENTER, loading_line(asking))).into());
     } else if total == 0 {
         children.push(muted(if groups.is_empty() {
             "No installed addon provides streams for this. Install a stream addon under Addons."
@@ -625,17 +755,12 @@ fn streams_pane(app: &App, groups: &[StreamGroup], video: &Video, is_series: boo
             "No streams were found for this title."
         }));
     }
-    smooth(
-        &app.controllers.streams,
-        SingleChildScrollView::new(Padding::new(EdgeInsets::all(20.0), col(children)))
-            .physics(motion::APP_SCROLLED)
-            .controller(app.controllers.streams.clone()),
-    )
+    pane(app, children, strip)
 }
 
 /// "Continue" for the episode watched last: resumes it with the stream used
 /// last time, or opens its streams when none is remembered.
-fn continue_card(app: &App, meta: &Meta, resume: Option<&str>) -> Option<Widget> {
+fn continue_card(inner: f32, app: &App, meta: &Meta, resume: Option<&str>) -> Option<Widget> {
     let video = meta.videos.iter().find(|v| Some(v.id()) == resume)?.clone();
     let progress = app.library.read(|l| l.get(meta.id()).map(|i| i.progress())).unwrap_or(0.0);
     let last = app.last_stream(meta.id(), Some(video.id()));
@@ -656,7 +781,7 @@ fn continue_card(app: &App, meta: &Meta, resume: Option<&str>) -> Option<Widget>
             .into(),
         hgap(14.0),
         SizedBox::new()
-            .width(PANEL_INNER - 38.0 - 14.0 - 32.0)
+            .width(inner - 38.0 - 14.0 - 32.0)
             .child(col(vec![
                 Text::new(format!("Continue {}", video.label()))
                     .style(style(14.0, FontWeight::W700, TEXT))
@@ -671,7 +796,7 @@ fn continue_card(app: &App, meta: &Meta, resume: Option<&str>) -> Option<Widget>
     .main_axis_size(MainAxisSize::Min)
     .cross_axis_alignment(CrossAxisAlignment::Center);
     let (app, meta) = (app.clone(), meta.clone());
-    Some(list_button(content.into(), PANEL_INNER, true, move || {
+    Some(list_button(content.into(), inner, true, move || {
         // Open the episode either way: its streams (with the last one on
         // top) are there when the player is closed again.
         app.select_video(video.clone());
@@ -682,13 +807,14 @@ fn continue_card(app: &App, meta: &Meta, resume: Option<&str>) -> Option<Widget>
     }))
 }
 
-fn episodes_pane(app: &App, meta: &Meta, season: Option<u32>) -> Widget {
+fn episodes_pane(inner: f32, app: &App, meta: &Meta, season: Option<u32>) -> Widget {
     let seasons = meta.seasons();
     let resume = app
         .library
         .read(|l| l.get(meta.id()).and_then(|i| i.state.video_id.clone()));
     let mut children: Vec<Widget> = Vec::new();
     let picker = seasons.len() > 1;
+    let mut strip = None;
     let entries: Rc<Vec<SeasonEntry>> = Rc::new(
         seasons
             .iter()
@@ -699,12 +825,17 @@ fn episodes_pane(app: &App, meta: &Meta, season: Option<u32>) -> Widget {
             })
             .collect(),
     );
-    if let Some(card) = continue_card(app, meta, resume.as_deref()) {
+    if let Some(card) = continue_card(inner, app, meta, resume.as_deref()) {
         children.push(card);
         children.push(gap(14.0));
     }
     if picker {
-        children.push(season_trigger(app, entries.clone(), season));
+        strip = Some(children.len());
+        children.push(if MOBILE {
+            season_chips(app, &entries, season)
+        } else {
+            season_trigger(inner, app, entries.clone(), season)
+        });
         children.push(gap(14.0));
     }
     let season = if seasons.is_empty() { None } else { season };
@@ -725,7 +856,7 @@ fn episodes_pane(app: &App, meta: &Meta, season: Option<u32>) -> Widget {
         };
         // The watched toggle sits beside the tile, not inside it (a nested
         // button would also open the episode).
-        let tile_width = PANEL_INNER - WATCHED_BUTTON - 8.0;
+        let tile_width = inner - WATCHED_BUTTON - 8.0;
         let tile = hrow(vec![
             net_image(video.thumbnail.as_deref(), 112.0, 63.0, 8.0, 320, &video.label()),
             hgap(12.0),
@@ -773,13 +904,8 @@ fn episodes_pane(app: &App, meta: &Meta, season: Option<u32>) -> Widget {
         );
         children.push(gap(8.0));
     }
-    let list: Widget = smooth(
-        &app.controllers.streams,
-        SingleChildScrollView::new(Padding::new(EdgeInsets::all(20.0), col(children)))
-            .physics(motion::APP_SCROLLED)
-            .controller(app.controllers.streams.clone()),
-    );
-    if !picker {
+    let list = pane(app, children, strip);
+    if !picker || MOBILE {
         return list;
     }
     // The dropdown layer exists only while open.
@@ -788,7 +914,7 @@ fn episodes_pane(app: &App, meta: &Meta, season: Option<u32>) -> Widget {
         if app.season_open.get() {
             layers(vec![
                 list.clone(),
-                season_overlay(&app, entries.clone(), season),
+                season_overlay(inner, &app, entries.clone(), season),
             ])
                 .fit(StackFit::Expand)
                 .into()
@@ -832,9 +958,18 @@ fn matching(entries: &[SeasonEntry], query: &str) -> Vec<usize> {
         .collect()
 }
 
+/// Phones pick a season from a row of chips instead of a dropdown.
+fn season_chips(app: &App, entries: &[SeasonEntry], current: Option<u32>) -> Widget {
+    let chips = entries.iter().map(|entry| {
+        let (app, number) = (app.clone(), entry.number);
+        chip(entry.label.clone(), Some(number) == current, move || app.select_season(number))
+    });
+    chip_strip(app, "chips:seasons", 34.0, 8.0, chips.collect())
+}
+
 /// The combobox trigger, at the top of the episode list. Its own builder,
 /// so opening the picker doesn't rebuild the episodes.
-fn season_trigger(app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32>) -> Widget {
+fn season_trigger(inner: f32, app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32>) -> Widget {
     let app = app.clone();
     Builder::new(move |_| {
         let open = app.season_open.get();
@@ -842,7 +977,7 @@ fn season_trigger(app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32>
         let toggle = app.clone();
         Button::with_child(
             SizedBox::new()
-                .width(PANEL_INNER - 28.0)
+                .width(inner - 28.0)
                 .child(
                     hrow(vec![
                         text(
@@ -877,7 +1012,7 @@ fn season_trigger(app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32>
             border: Some(Border::new(0.0, Color::TRANSPARENT)),
             border_radius: Some(12.0),
             padding: Some(EdgeInsets::symmetric(14.0, 0.0)),
-            fixed_size: Some(Size::new(PANEL_INNER, PICKER_HEIGHT)),
+            fixed_size: Some(Size::new(inner, PICKER_HEIGHT)),
             alignment: Some(Alignment::CENTER_LEFT),
             overlay_color: Some(Color::TRANSPARENT.into()),
             animation_duration: Some(std::time::Duration::ZERO),
@@ -891,14 +1026,14 @@ fn season_trigger(app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32>
 
 /// The open dropdown, floating over the episode list just under the
 /// trigger, with a click-away barrier.
-fn season_overlay(app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32>) -> Widget {
+fn season_overlay(inner: f32, app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32>) -> Widget {
     let close = app.clone();
     layers(vec![
         GestureDetector::new(Container::new().color(Color::rgba(12, 12, 12, 120)))
             .behavior(HitTestBehavior::Opaque)
             .on_tap(move || close.close_season_picker())
             .into(),
-        Positioned::new(motion::pop_in(season_dropdown(app, entries, current), -6.0))
+        Positioned::new(motion::pop_in(season_dropdown(inner, app, entries, current), -6.0))
             .left(20.0)
             .top(20.0 + PICKER_HEIGHT + 6.0)
             .into(),
@@ -907,13 +1042,13 @@ fn season_overlay(app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32>
     .into()
 }
 
-fn season_dropdown(app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32>) -> Widget {
+fn season_dropdown(inner: f32, app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32>) -> Widget {
     let (submit_app, submit_entries) = (app.clone(), entries.clone());
     let changed = app.clone();
     let search = input(
         &app.controllers.season_search,
         "Search seasons",
-        PANEL_INNER - 20.0,
+        inner - 20.0,
         move |query| {
             // Enter picks the first match.
             let first = matching(&submit_entries, &query).first().and_then(|&first| submit_entries.get(first));
@@ -951,7 +1086,7 @@ fn season_dropdown(app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32
                         let Some(entry) = found.get(index).and_then(|&found| entries.get(found)) else {
                             return SizedBox::shrink().into();
                         };
-                        season_option(&app, entry, Some(entry.number) == current)
+                        season_option(inner, &app, entry, Some(entry.number) == current)
                     })
                     .item_extent(PICKER_ROW)
                     .physics(motion::APP_SCROLLED)
@@ -962,7 +1097,7 @@ fn season_dropdown(app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32
     };
 
     let menu = Container::new()
-        .width(PANEL_INNER)
+        .width(inner)
         .padding(EdgeInsets::all(10.0))
         .decoration(
             BoxDecoration::new()
@@ -983,7 +1118,7 @@ fn season_dropdown(app: &App, entries: Rc<Vec<SeasonEntry>>, current: Option<u32
     acrylic(menu, 14.0, 32.0)
 }
 
-fn season_option(app: &App, entry: &SeasonEntry, selected: bool) -> Widget {
+fn season_option(inner: f32, app: &App, entry: &SeasonEntry, selected: bool) -> Widget {
     let background = if selected { GLASS_ACCENT } else { Color::TRANSPARENT };
     let color = if selected { ACCENT } else { TEXT };
     let mut content: Vec<Widget> = vec![
@@ -1000,7 +1135,7 @@ fn season_option(app: &App, entry: &SeasonEntry, selected: bool) -> Widget {
     let (app, number) = (app.clone(), entry.number);
     Button::with_child(
         SizedBox::new()
-            .width(PANEL_INNER - 44.0)
+            .width(inner - 44.0)
             .child(hrow(content).cross_axis_alignment(CrossAxisAlignment::Center)),
     )
     .style(ButtonStyle {
@@ -1014,7 +1149,7 @@ fn season_option(app: &App, entry: &SeasonEntry, selected: bool) -> Widget {
         border: Some(Border::new(0.0, Color::TRANSPARENT)),
         border_radius: Some(9.0),
         padding: Some(EdgeInsets::symmetric(12.0, 0.0)),
-        fixed_size: Some(Size::new(PANEL_INNER - 20.0, PICKER_ROW - 4.0)),
+        fixed_size: Some(Size::new(inner - 20.0, PICKER_ROW - 4.0)),
         alignment: Some(Alignment::CENTER_LEFT),
         overlay_color: Some(Color::TRANSPARENT.into()),
         animation_duration: Some(std::time::Duration::ZERO),
@@ -1024,7 +1159,134 @@ fn season_option(app: &App, entry: &SeasonEntry, selected: bool) -> Widget {
     .into()
 }
 
-pub fn screen(app: &App) -> Widget {
+/// An episode's streams, which a phone shows as a page of their own.
+fn on_episode(app: &App) -> bool {
+    app.detail.peek(|d| d.video.is_some() && matches!(&d.meta, Load::Ready(meta) if meta.videos.len() > 1))
+}
+
+/// Phones: from an episode back to the title, from the title back to where
+/// it was opened.
+pub(super) fn back(app: &App) {
+    if on_episode(app) { app.clear_video() } else { app.back() }
+}
+
+/// Phones: one page that scrolls as a whole, instead of two side by side.
+fn phone_screen(app: &App, width: f32) -> Widget {
+    let Shown { meta, loading, failure, season, video, groups } = shown(app);
+    let (meta, video) = (&meta, video.as_ref());
+    let inner = width - GUTTER * 2.0;
+    let is_series = meta.videos.len() > 1;
+    let episode = video.filter(|_| is_series);
+    let list = match video {
+        _ if is_series => episodes_pane(inner, app, meta, season),
+        Some(video) => streams_pane(inner, app, &groups, video, false),
+        None if loading => SizedBox::shrink().into(),
+        None => inset(muted("Nothing to play.")),
+    };
+    let title = info_pane(app, meta, loading, failure.as_deref(), Some((inner, Some(list))));
+    // The title stays mounted behind an episode, so that going back returns
+    // to the same place in its list.
+    let mut pages: Vec<Widget> = vec![Offstage::new(title).offstage(episode.is_some()).into()];
+    if let Some(video) = episode {
+        let streams = streams_pane(inner, app, &groups, video, true);
+        pages.push(smooth(
+            &app.controllers.streams,
+            SingleChildScrollView::new(Padding::new(EdgeInsets::only(0.0, 6.0, 0.0, 32.0), streams))
+                .physics(motion::APP_SCROLLED)
+                .controller(app.controllers.streams.clone()),
+        ));
+    }
+    let body = layers(pages).fit(StackFit::Expand);
+    let leave = app.clone();
+    let mut bar = vec![
+        icon_button(icon(icons::arrow_left(), 20.0, TEXT), 40.0, move || back(&leave)).accessibility_label("Back"),
+    ];
+    if let Some(video) = episode {
+        bar.push(hgap(8.0));
+        bar.push(Expanded::new(col(vec![
+            line(video.label(), 16.0, FontWeight::W600, TEXT),
+            line(meta.title(), 12.5, FontWeight::W400, MUTED),
+        ]).cross_axis_alignment(CrossAxisAlignment::Stretch)).into());
+    }
+    vcol(vec![
+        Padding::new(
+            EdgeInsets::only(8.0, 8.0, GUTTER, 8.0),
+            hrow(bar).cross_axis_alignment(CrossAxisAlignment::Center),
+        )
+        .into(),
+        Expanded::new(body).into(),
+    ])
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+    .into()
+}
+
+/// Phones held sideways: the title on the left, what it plays on the right.
+fn sideways_screen(app: &App, width: f32) -> Widget {
+    const BACK: f32 = 48.0;
+    let Shown { meta, loading, failure, season, video, groups } = shown(app);
+    let left = ((width - BACK) * 0.46).floor();
+    let inner = width - BACK - left - GUTTER * 2.0;
+    let is_series = meta.videos.len() > 1;
+    let column = |controller: &ScrollController, content: Widget| {
+        smooth(
+            controller,
+            SingleChildScrollView::new(Padding::new(EdgeInsets::only(0.0, 12.0, 0.0, 32.0), content))
+                .physics(motion::APP_SCROLLED)
+                .controller(controller.clone()),
+        )
+    };
+    let mut pages: Vec<Widget> = Vec::new();
+    if is_series {
+        // Stays mounted behind an episode, to keep its place.
+        let episodes = column(&app.controllers.episodes, episodes_pane(inner, app, &meta, season));
+        pages.push(Offstage::new(episodes).offstage(video.is_some()).into());
+    }
+    match &video {
+        Some(video) => {
+            let mut content: Vec<Widget> = Vec::new();
+            if is_series {
+                content.push(inset(line(video.label(), 16.0, FontWeight::W600, TEXT)));
+                content.push(gap(12.0));
+            }
+            content.push(streams_pane(inner, app, &groups, video, is_series));
+            let content = col(content).cross_axis_alignment(CrossAxisAlignment::Stretch).into();
+            pages.push(column(&app.controllers.streams, content));
+        }
+        None if is_series || loading => {}
+        None => pages.push(Padding::new(EdgeInsets::only(GUTTER, 20.0, GUTTER, 0.0), muted("Nothing to play.")).into()),
+    }
+    let title = info_pane(app, &meta, loading, failure.as_deref(), Some((left - GUTTER * 2.0, None)));
+    let leave = app.clone();
+    let arrow = icon_button(icon(icons::arrow_left(), 20.0, TEXT), 40.0, move || back(&leave)).accessibility_label("Back");
+    hrow(vec![
+        SizedBox::new()
+            .width(BACK)
+            .child(Align::new(
+                Alignment::TOP_LEFT,
+                Padding::new(EdgeInsets::only(8.0, 8.0, 0.0, 0.0), arrow),
+            ))
+            .into(),
+        SizedBox::new()
+            .width(left)
+            .child(Padding::new(EdgeInsets::only(0.0, 12.0, 0.0, 0.0), title))
+            .into(),
+        Expanded::new(layers(pages).fit(StackFit::Expand)).into(),
+    ])
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+    .into()
+}
+
+/// What the page shows; the preview stands in until the details arrive.
+struct Shown {
+    meta: Meta,
+    loading: bool,
+    failure: Option<String>,
+    season: Option<u32>,
+    video: Option<Video>,
+    groups: Vec<StreamGroup>,
+}
+
+fn shown(app: &App) -> Shown {
     let (state, preview, season, video, groups) = app.detail.read(|d| {
         (
             d.meta.clone(),
@@ -1039,11 +1301,25 @@ pub fn screen(app: &App) -> Widget {
         Load::Failed(error) => (preview.unwrap_or_default(), false, Some(error.to_string())),
         _ => (preview.unwrap_or_default(), true, None),
     };
+    Shown { meta, loading, failure, season, video, groups }
+}
+
+pub fn screen(app: &App) -> Widget {
+    if MOBILE {
+        let app = app.clone();
+        return LayoutBuilder::new(move |context, constraints| {
+            let width = constraints.max_width();
+            if super::sideways(context) { sideways_screen(&app, width) } else { phone_screen(&app, width) }
+        })
+        .into();
+    }
+    let Shown { meta, loading, failure, season, video, groups } = shown(app);
     let is_series = meta.videos.len() > 1;
+    let inner = PANEL_INNER;
 
     let panel: Widget = match (&video, is_series) {
-        (Some(video), _) => streams_pane(app, &groups, video, is_series),
-        (None, true) => episodes_pane(app, &meta, season),
+        (Some(video), _) => streams_pane(inner, app, &groups, video, is_series),
+        (None, true) => episodes_pane(inner, app, &meta, season),
         (None, false) if loading => loading_page("Loading…"),
         (None, false) => Padding::all(20.0, muted("Nothing to play.")).into(),
     };
@@ -1053,7 +1329,7 @@ pub fn screen(app: &App) -> Widget {
         icon_button(icon(icons::arrow_left(), 20.0, TEXT), 40.0, move || app.back())
     };
 
-    let info = info_pane(app, &meta, loading, failure.as_deref());
+    let info = info_pane(app, &meta, loading, failure.as_deref(), None);
     let panel: Widget = acrylic(
         Container::new()
             .width(PANEL_WIDTH)
@@ -1066,24 +1342,7 @@ pub fn screen(app: &App) -> Widget {
         18.0,
         40.0,
     );
-    let body = LayoutBuilder::new(move |_, constraints| {
-        // Phones: the details above (the larger share, so the title and its
-        // buttons fit), the episodes and streams below.
-        if constraints.max_width() < PANEL_WIDTH * 2.0 {
-            return vcol(vec![
-                Expanded::new(info.clone()).flex(3).into(),
-                Expanded::flex_factor(
-                    2,
-                    Padding::new(
-                        EdgeInsets::only(0.0, 8.0, 0.0, 12.0),
-                        Align::new(Alignment::TOP_CENTER, panel.clone()),
-                    ),
-                )
-                .into(),
-            ])
-            .cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .into();
-        }
+    let body = LayoutBuilder::new(move |_, _| {
         hrow(vec![
             Expanded::new(info.clone()).into(),
             Padding::new(EdgeInsets::only(0.0, 0.0, 24.0, 24.0), panel.clone()).into(),
@@ -1100,4 +1359,14 @@ pub fn screen(app: &App) -> Widget {
     // The title's artwork shows as the window's blurred ambient backdrop
     // (`ui::ambient`), so the page itself is transparent.
     content.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_become_country_codes() {
+        assert_eq!(flags_as_codes("Multi 🇬🇧 / 🇮🇹 é"), "Multi GB / IT é");
+    }
 }

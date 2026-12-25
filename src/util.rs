@@ -1,5 +1,6 @@
-use std::io;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -33,7 +34,75 @@ pub fn background(name: &str, work: impl FnOnce() + Send + 'static) {
     }
 }
 
-use crate::theme::MOBILE;
+use crate::theme::PHONE_OS;
+
+/// Files waiting to be written, newest contents only.
+static UNSAVED: Mutex<BTreeMap<PathBuf, Vec<u8>>> = Mutex::new(BTreeMap::new());
+
+/// Replaces a file off the calling thread. Of several saves of one file in a
+/// row the last one wins, and [`flush_saves`] finishes what is waiting.
+pub fn save_file(path: PathBuf, bytes: Vec<u8>) {
+    UNSAVED.hold().insert(path, bytes);
+    background("save", flush_saves);
+}
+
+/// Writes every waiting file before returning. Call it before the app ends.
+pub fn flush_saves() {
+    // One writer at a time, or an older save could land after a newer one.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.hold();
+    let files = std::mem::take(&mut *UNSAVED.hold());
+    for (path, bytes) in files {
+        if let Err(error) = replace_file(&path, &bytes) {
+            tracing::error!(path = %path.display(), %error, "Could not save a file");
+        }
+    }
+}
+
+/// Writes next to `path` first, so a crash leaves the old or the new file,
+/// never half of one.
+fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temp = path.with_extension("tmp");
+    let mut file = std::fs::File::create(&temp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&temp, path)
+}
+
+/// Reads a saved file. One that can't be understood is set aside as
+/// `<name>.broken`, because the next save would replace it for good.
+pub fn load_file<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let bytes = std::fs::read(path).ok()?;
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            tracing::error!(path = %path.display(), %error, "Could not read a saved file");
+            let _ = std::fs::copy(path, path.with_extension("broken"));
+            None
+        }
+    }
+}
+
+/// A folder of its own for one test, deleted afterwards.
+#[cfg(test)]
+pub struct TestDir(pub PathBuf);
+
+#[cfg(test)]
+impl TestDir {
+    pub fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("spoutpeak-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// Keeps helper processes (ffmpeg, the streaming server) from flashing a
 /// console window on Windows.
@@ -62,7 +131,7 @@ pub fn open_url(url: &str) -> std::io::Result<()> {
 /// lives in the app's private files directory that Incular's shell
 /// registers.
 pub fn data_dir() -> PathBuf {
-    let dir = if MOBILE {
+    let dir = if PHONE_OS {
         incular::platform::application_data_local_directory("spoutpeak")
     } else {
         dirs::data_dir().map(|dir| dir.join("spoutpeak"))
@@ -75,7 +144,7 @@ pub fn data_dir() -> PathBuf {
 /// Regenerable files (images, torrents, feeds). On Android, `TMPDIR` is the
 /// app's cache directory, which the system may clear when space runs low.
 pub fn cache_dir() -> PathBuf {
-    let dir = if MOBILE {
+    let dir = if PHONE_OS {
         std::env::temp_dir().join("spoutpeak")
     } else {
         dirs::cache_dir().unwrap_or_else(data_dir).join("spoutpeak")
@@ -171,4 +240,29 @@ pub fn language_name(code: &str) -> String {
 /// Loose equality between language codes of different lengths (`en`/`eng`).
 pub fn same_language(a: &str, b: &str) -> bool {
     !a.is_empty() && !b.is_empty() && language_name(a) == language_name(b)
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn the_last_of_many_saves_wins() {
+        let dir = TestDir::new("saves");
+        let path = dir.0.join("list.json");
+        for n in 0..50 {
+            save_file(path.clone(), format!("[{n}]").into_bytes());
+        }
+        flush_saves();
+        assert_eq!(load_file::<Vec<u32>>(&path), Some(vec![49]));
+    }
+
+    #[test]
+    fn an_unreadable_file_is_set_aside() {
+        let dir = TestDir::new("broken");
+        let path = dir.0.join("list.json");
+        std::fs::write(&path, "[1, 2").unwrap();
+        assert_eq!(load_file::<Vec<u32>>(&path), None);
+        assert_eq!(std::fs::read(path.with_extension("broken")).unwrap(), b"[1, 2");
+    }
 }

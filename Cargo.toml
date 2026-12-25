@@ -12,6 +12,8 @@ default = ["desktop"]
 desktop = ["incular/desktop"]
 # Android and iOS embedders; build with `incular build android --bin spoutpeak --features mobile`.
 mobile = ["incular/mobile", "incular/platform-verifier"]
+# Tests only: `cargo test --features phone-layout` checks the phone layout.
+phone-layout = []
 
 [dependencies]
 # The current master, which is ahead of the crates.io release. Pinned, so an

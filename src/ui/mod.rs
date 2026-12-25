@@ -8,6 +8,7 @@ mod chrome;
 mod detail;
 mod stream_details;
 mod downloads;
+mod more;
 mod motion;
 mod player;
 mod search_menu;
@@ -18,6 +19,8 @@ pub mod tooltip;
 mod settings;
 mod spotlight;
 mod widgets;
+#[cfg(test)]
+mod layout_tests;
 
 use crate::state::{App, Route};
 use crate::theme::*;
@@ -44,13 +47,14 @@ fn nav_button(app: &App, label: &str, glyph: Glyph, route: Route, active: bool) 
         hgap(14.0),
         icon(glyph, 19.0, if active { TEXT } else { MUTED }),
         hgap(13.0),
-        text(
+        Flexible::new(line(
             label,
             14.0,
             if active { FontWeight::W600 } else { FontWeight::W500 },
             foreground,
-        )
+        ))
         .into(),
+        hgap(10.0),
     ]);
     Button::with_child(content)
         .style(ButtonStyle {
@@ -75,53 +79,110 @@ fn nav_button(app: &App, label: &str, glyph: Glyph, route: Route, active: bool) 
 /// Phones replace the sidebar with a bottom bar this tall.
 const BOTTOM_BAR_HEIGHT: f32 = 64.0;
 
-/// Screens behind the bottom bar's "More" tab.
-fn is_more(route: Route) -> bool {
-    matches!(
-        route,
-        Route::Downloads | Route::Together | Route::Addons | Route::Settings | Route::Account
-    )
+/// Sideways, a rail this wide on the left replaces the bottom bar.
+const RAIL_WIDTH: f32 = 80.0;
+
+/// Whether a phone is held sideways: wide, but with little height.
+pub(crate) fn sideways(context: &incular::widgets::BuildContext<'_>) -> bool {
+    let size = MediaQuery::size_of(context);
+    MOBILE && size.width > size.height && size.width >= 560.0
 }
 
-/// Phone layout: the page over a bottom navigation bar. "More" screens get
-/// a chip row to switch between them.
+/// The least height that a page's title, tools and some content fit in.
+const MIN_PAGE_HEIGHT: f32 = 280.0;
+
+/// Gives `child` the height there is, or lets it scroll when that is less
+/// than it needs.
+pub(crate) fn at_least(needed: f32, height: f32, child: Widget) -> Widget {
+    SingleChildScrollView::new(SizedBox::new().height(height.max(scaled(needed))).child(child))
+        .physics(motion::APP_SCROLLED)
+        .into()
+}
+
+/// Keeps `child` above the on-screen keyboard; `covered` is what already
+/// lies between it and the bottom of the screen.
+fn above_keyboard(context: &incular::widgets::BuildContext<'_>, covered: f32, child: Widget) -> Widget {
+    let keyboard = MediaQuery::view_insets_of(context).bottom;
+    // Sideways a keyboard leaves less than a page needs: that then scrolls as
+    // a whole. The structure stays the same, so that the field keeps focus.
+    let page = LayoutBuilder::new(move |_, constraints| at_least(MIN_PAGE_HEIGHT, constraints.max_height(), child.clone()));
+    Padding::new(EdgeInsets::only(0.0, 0.0, 0.0, (keyboard - covered).max(0.0)), page).into()
+}
+
+/// Phone layout: the page over a bottom navigation bar, or beside a rail
+/// when the phone is held sideways. Both share one structure, so that
+/// turning the phone keeps the page as it is.
 fn compact_shell(app: &App, current: Route, page: Widget) -> Widget {
-    let mut children = Vec::new();
-    if is_more(current) {
-        children.push(more_chips(app, current));
-    }
-    children.push(Expanded::new(page).into());
-    children.push(bottom_bar(app, current));
-    Column::new(children)
+    let app = app.clone();
+    Builder::new(move |context| {
+        let gestures = MediaQuery::view_padding_of(context).bottom;
+        let sideways = sideways(context);
+        let bar = if sideways { 0.0 } else { scaled(BOTTOM_BAR_HEIGHT) + gestures };
+        let none = || SizedBox::shrink().into();
+        hrow(vec![
+            if sideways { navigation(&app, current, true, gestures) } else { none() },
+            Expanded::new(
+                Column::new(vec![
+                    Expanded::new(above_keyboard(context, bar, page.clone())).into(),
+                    if sideways { none() } else { navigation(&app, current, false, gestures) },
+                ])
+                .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            )
+            .into(),
+        ])
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .into()
+    })
+    .into()
 }
 
-fn bottom_bar(app: &App, current: Route) -> Widget {
+/// Tapping the tab that is already open goes back to its first screen, then
+/// to the top of it.
+fn open_tab(app: &App, route: Route) {
+    if app.route.get_untracked() != [route] {
+        app.go(route);
+        return;
+    }
+    let controllers = &app.controllers;
+    let list = match route {
+        Route::Board => &controllers.board,
+        Route::Discover => &controllers.discover,
+        Route::Search => &controllers.search_results,
+        Route::Library => &controllers.library,
+        _ => return,
+    };
+    motion::glide_by(list, -list.offset(), motion::Feel::Page);
+}
+
+/// The tabs, as a bottom bar or as a rail. Its background runs under the
+/// gesture area; the tabs stay above it.
+fn navigation(app: &App, current: Route, rail: bool, gestures: f32) -> Widget {
     let tabs = [
-        ("Home", icons::house(), Route::Board, current == Route::Board),
-        ("Discover", icons::compass(), Route::Discover, current == Route::Discover),
-        ("Search", icons::search(), Route::Search, current == Route::Search),
-        ("Library", icons::bookmark(), Route::Library, current == Route::Library),
-        ("More", icons::settings(), Route::Settings, is_more(current)),
+        ("Home", icons::house(), Route::Board),
+        ("Discover", icons::compass(), Route::Discover),
+        ("Search", icons::search(), Route::Search),
+        ("Library", icons::bookmark(), Route::Library),
+        ("More", icons::more_horizontal(), Route::More),
     ];
-    let items = tabs
+    let items: Vec<Widget> = tabs
         .into_iter()
-        .map(|(label, glyph, route, active)| Expanded::new(bottom_tab(app, label, glyph, route, active)).into())
+        .map(|(label, glyph, route)| Expanded::new(tab(app, label, glyph, route, current == route)).into())
         .collect();
-    Container::new()
-        .color(Color::rgba(8, 8, 8, 235))
-        .child(
-            // The bar's background runs under the gesture area; its tabs stay above it.
-            SafeArea::new(SizedBox::new().height(BOTTOM_BAR_HEIGHT).child(hrow(items)))
-                .top(false)
-                .left(false)
-                .right(false),
+    let (size, tabs): (SizedBox, Widget) = if rail {
+        (
+            SizedBox::new().width(scaled(RAIL_WIDTH)),
+            vcol(items).cross_axis_alignment(CrossAxisAlignment::Stretch).into(),
         )
+    } else {
+        (SizedBox::new().height(scaled(BOTTOM_BAR_HEIGHT) + gestures), hrow(items).into())
+    };
+    Container::new()
+        .color(if rail { Color::TRANSPARENT } else { Color::rgba(8, 8, 8, 235) })
+        .child(size.child(Padding::new(EdgeInsets::only(0.0, 0.0, 0.0, gestures), tabs)))
         .into()
 }
 
-fn bottom_tab(app: &App, label: &str, glyph: Glyph, route: Route, active: bool) -> Widget {
+fn tab(app: &App, label: &str, glyph: Glyph, route: Route, active: bool) -> Widget {
     let color = if active { TEXT } else { MUTED };
     let pill = Container::new()
         .padding(EdgeInsets::symmetric(18.0, 4.0))
@@ -131,57 +192,15 @@ fn bottom_tab(app: &App, label: &str, glyph: Glyph, route: Route, active: bool) 
                 .border_radius(BorderRadius::all(Radius::circular(16.0))),
         )
         .child(icon(glyph, 22.0, color));
-    let content = Column::new(vec![
-        pill.into(),
-        gap(4.0),
-        text(label, 11.5, if active { FontWeight::W600 } else { FontWeight::W500 }, color).into(),
-    ])
-    .main_axis_alignment(MainAxisAlignment::Center);
+    let name = line(label, 11.5, if active { FontWeight::W600 } else { FontWeight::W500 }, color);
+    let content =
+        Column::new(vec![pill.into(), gap(4.0), name]).main_axis_alignment(MainAxisAlignment::Center);
     let app = app.clone();
     Widget::from(
         GestureDetector::new(Container::new().color(Color::TRANSPARENT).child(content))
-            .on_tap(move || app.go(route)),
+            .on_tap(move || open_tab(&app, route)),
     )
     .accessibility_label(label)
-}
-
-fn more_chips(app: &App, current: Route) -> Widget {
-    let account = app.profile.read(|p| p.account.as_ref().map(|a| a.name.clone()));
-    let account = account.unwrap_or_else(|| "Sign in".to_owned());
-    let mut chips = vec![hgap(12.0)];
-    for (label, route) in [
-        ("Downloads", Route::Downloads),
-        ("Watch together", Route::Together),
-        ("Addons", Route::Addons),
-        ("Settings", Route::Settings),
-        (account.as_str(), Route::Account),
-    ] {
-        let active = route == current;
-        let app = app.clone();
-        let chip = Container::new()
-            .padding(EdgeInsets::symmetric(14.0, 8.0))
-            .decoration(
-                BoxDecoration::new()
-                    .color(if active { GLASS_HOVER } else { GLASS })
-                    .border_radius(BorderRadius::all(Radius::circular(18.0))),
-            )
-            .child(text(
-                label,
-                13.0,
-                if active { FontWeight::W600 } else { FontWeight::W500 },
-                if active { TEXT } else { MUTED },
-            ));
-        chips.push(
-            Widget::from(GestureDetector::new(chip).on_tap(move || app.go(route)))
-                .accessibility_label(label),
-        );
-        chips.push(hgap(8.0));
-    }
-    Padding::new(
-        EdgeInsets::only(0.0, 8.0, 0.0, 4.0),
-        SingleChildScrollView::new(row(chips)).scroll_direction(Axis::Horizontal),
-    )
-    .into()
 }
 
 fn nav_label(label: &str) -> Widget {
@@ -293,13 +312,19 @@ fn sidebar(app: &App, current: Route) -> Widget {
     .into()
 }
 
+/// Room under a message: it stays above the bottom bar and the keyboard.
+fn toast_lift(context: &incular::widgets::BuildContext<'_>) -> f32 {
+    let lift = if MOBILE && !sideways(context) { BOTTOM_BAR_HEIGHT + 44.0 } else { 34.0 };
+    lift.max(MediaQuery::view_insets_of(context).bottom + 16.0)
+}
+
 fn toast(app: &App) -> Widget {
     let app = app.clone();
-    Builder::new(move |_| match app.toast.get() {
+    Builder::new(move |context| match app.toast.get() {
         Some(message) => Align::new(
             Alignment::BOTTOM_CENTER,
             Padding::new(
-                EdgeInsets::only(0.0, 0.0, 0.0, 34.0),
+                EdgeInsets::only(16.0, 0.0, 16.0, toast_lift(context)),
                 IgnorePointer::new(motion::pop_in(
                     Container::new()
                         .padding(EdgeInsets::symmetric(18.0, 11.0))
@@ -319,22 +344,35 @@ fn toast(app: &App) -> Widget {
     .into()
 }
 
-/// Answers the system back button (Android) when no focused key handler
-/// took it, the way a Flutter app's `didPopRoute` observer does. Key
-/// handlers only hear back while something below the root listener holds
-/// focus; after a text field leaves the tree focus falls to the root scope,
-/// so back must not depend on it.
-pub(super) fn install_back_handler(app: &App) {
-    struct Back(App);
-    impl incular::widgets::BackGestureObserver for Back {
-        fn handle_pop_route(&self) -> bool {
+/// Whether [`handle_key`] has something to close or leave on back.
+fn takes_back(app: &App) -> bool {
+    // A tab goes back to Home before back leaves the app.
+    let nested = app.route.get() != [Route::Board];
+    let artwork = app.artwork_view.get().is_some();
+    let picker = app.spotlight_picker.get();
+    nested || artwork || picker
+}
+
+/// [`root`] for phones, to be made once: it answers the system back button.
+/// Android only asks an app whose mounted route claims back, so the scope
+/// claims it while there is something to go back from. Otherwise back leaves
+/// the app.
+pub fn mobile_root(app: &App) -> Widget {
+    let scope = PopScopeController::new();
+    let back = app.clone();
+    scope.set_on_pop_invoked(move |popped| {
+        if !popped {
             let event =
                 KeyboardEvent { state: KeyState::Down, code: Code::BrowserBack, ..KeyboardEvent::default() };
-            handle_key(&self.0, &event)
+            handle_key(&back, &event);
         }
-    }
-    // Lives as long as the application.
-    std::mem::forget(incular::widgets::add_back_gesture_observer(Back(app.clone())));
+    });
+    let app = app.clone();
+    WidgetsApp::new(Builder::new(move |_| {
+        PopScope::with_controller(scope.clone(), root(&app)).can_pop(!takes_back(&app)).into()
+    }))
+    .checked_mode_banner(false)
+    .into()
 }
 
 pub(super) fn handle_key(app: &App, event: &KeyboardEvent) -> bool {
@@ -361,9 +399,14 @@ pub(super) fn handle_key(app: &App, event: &KeyboardEvent) -> bool {
     if route != Route::Player {
         let target = match event.code {
             Code::Escape | Code::BrowserBack if stack.len() > 1 => {
-                app.back();
+                if MOBILE && route == Route::Detail {
+                    detail::back(app);
+                } else {
+                    app.back();
+                }
                 return true;
             }
+            Code::BrowserBack if MOBILE && route != Route::Board => Route::Board,
             Code::ArrowLeft if alt && stack.len() > 1 => {
                 app.back();
                 return true;
@@ -455,6 +498,15 @@ thread_local! {
 }
 
 pub fn root(app: &App) -> Widget {
+    let app = app.clone();
+    Builder::new(move |context| {
+        set_text_scale(MediaQuery::text_scaler_of(context).factor());
+        MediaQuery::with_clamped_text_scaling(0.8, MAX_TEXT_SCALE, window(&app))
+    })
+    .into()
+}
+
+fn window(app: &App) -> Widget {
     let stack = app.route.get();
     let route = stack.last().copied().unwrap_or(Route::Board);
     let base = stack.first().copied().unwrap_or(Route::Board);
@@ -469,7 +521,10 @@ pub fn root(app: &App) -> Widget {
 
     let content: Widget = match route {
         Route::Player => page.wrap(island(app, player::screen)),
-        Route::Detail => page.wrap(island(app, detail::screen)),
+        Route::Detail => {
+            let screen = page.wrap(island(app, detail::screen));
+            Builder::new(move |context| above_keyboard(context, 0.0, screen.clone())).into()
+        }
         _ => {
             let screen = match route {
                 Route::Board => island(app, browse::board),
@@ -480,6 +535,7 @@ pub fn root(app: &App) -> Widget {
                 Route::Downloads => island(app, downloads::screen),
                 Route::Together => island(app, together::screen),
                 Route::Account => island(app, account::screen),
+                Route::More => island(app, more::screen),
                 _ => island(app, settings::screen),
             };
             if MOBILE {

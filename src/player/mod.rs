@@ -465,6 +465,12 @@ impl App {
     /// picked by a watch-together room).
     pub fn play_with(&self, stream: &Stream, meta: Option<Meta>, video: Option<Video>) {
         if matches!(stream.source(), StreamSource::Url(_) | StreamSource::Torrent { .. }) {
+            // Said before anything opens: a torrent would keep downloading
+            // behind a player that cannot show it.
+            if crate::theme::MOBILE {
+                self.notify("Playing video isn't available on phones yet. You can download it instead.");
+                return;
+            }
             if self.together_blocks_control() {
                 return;
             }

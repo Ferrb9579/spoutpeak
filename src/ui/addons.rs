@@ -9,9 +9,12 @@ use crate::theme::*;
 use incular::prelude::*;
 use std::rc::Rc;
 
-const CARD_HEIGHT: f32 = 112.0;
+/// `stacked`: an upright phone puts a card's buttons under its text.
+fn card_height(stacked: bool) -> f32 {
+    scaled(if stacked { 164.0 } else { 112.0 })
+}
 
-fn addon_card(app: &App, addon: &Descriptor, installed: bool, manage: bool) -> Widget {
+fn addon_card(app: &App, addon: &Descriptor, installed: bool, manage: bool, stacked: bool) -> Widget {
     let manifest = &addon.manifest;
     let mut tags: Vec<String> = manifest.types.iter().take(5).cloned().collect();
     if manifest.behavior_hints.adult {
@@ -25,9 +28,9 @@ fn addon_card(app: &App, addon: &Descriptor, installed: bool, manage: bool) -> W
     }
     let info = col(vec![
         row(vec![
-            text(manifest.name.clone(), 15.0, FontWeight::W600, TEXT).into(),
+            Flexible::new(line(manifest.name.clone(), 15.0, FontWeight::W600, TEXT)).flex(3).into(),
             hgap(8.0),
-            text(format!("v{}", manifest.version), 11.5, FontWeight::W400, FAINT).into(),
+            Flexible::new(line(format!("v{}", manifest.version), 11.5, FontWeight::W400, FAINT)).into(),
         ])
         .into(),
         gap(4.0),
@@ -78,32 +81,44 @@ fn addon_card(app: &App, addon: &Descriptor, installed: bool, manage: bool) -> W
         }));
     }
 
+    let logo = logo_image(manifest.logo.as_deref(), if stacked { 48.0 } else { 60.0 }, &manifest.name);
+    let content: Widget = if stacked {
+        vcol(vec![
+            hrow(vec![logo, hgap(12.0), Expanded::new(info).into()])
+                .cross_axis_alignment(CrossAxisAlignment::Start)
+                .into(),
+            Spacer::new().into(),
+            Align::new(Alignment::CENTER_RIGHT, row(actions)).height_factor(1.0).into(),
+        ])
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+    } else {
+        hrow(vec![logo, hgap(16.0), Expanded::new(info).into(), hgap(16.0), row(actions).into()])
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into()
+    };
     Padding::new(
         EdgeInsets::only(0.0, 0.0, 0.0, 12.0),
         Container::new()
-            .height(CARD_HEIGHT - 12.0)
-            .padding(EdgeInsets::symmetric(16.0, 0.0))
+            .height(card_height(stacked) - 12.0)
+            .padding(EdgeInsets::symmetric(16.0, if stacked { 14.0 } else { 0.0 }))
             .alignment(Alignment::CENTER_LEFT)
             .decoration(
                 BoxDecoration::new()
                     .color(GLASS_TINT)
                     .border_radius(BorderRadius::all(Radius::circular(16.0))),
             )
-            .child(
-                hrow(vec![
-                    logo_image(manifest.logo.as_deref(), 60.0, &manifest.name),
-                    hgap(16.0),
-                    Expanded::new(info).into(),
-                    hgap(16.0),
-                    row(actions).into(),
-                ])
-                .cross_axis_alignment(CrossAxisAlignment::Center),
-            ),
+            .child(content),
     )
     .into()
 }
 
 pub fn screen(app: &App) -> Widget {
+    let app = app.clone();
+    Builder::new(move |context| build(&app, MOBILE && !super::sideways(context))).into()
+}
+
+fn build(app: &App, stacked: bool) -> Widget {
     let (tab, community, filter, busy) = app
         .addons
         .read(|a| (a.tab, a.community.clone(), a.filter.clone(), a.busy));
@@ -132,12 +147,13 @@ pub fn screen(app: &App) -> Widget {
         let submit = app.clone();
         let click = app.clone();
         row(vec![
-            input(
+            // Gives way when the button's label grows to "Installing…".
+            Flexible::new(input(
                 &app.controllers.addon_url,
                 if MOBILE { "Addon URL" } else { "Paste an addon URL (https://…/manifest.json or an install link)" },
-                if MOBILE { 220.0 } else { 460.0 },
+                460.0,
                 move |_| submit.install_addon_from_input(),
-            )
+            ))
             .into(),
             hgap(10.0),
             button(
@@ -149,14 +165,18 @@ pub fn screen(app: &App) -> Widget {
     };
 
     let mut toolbar: Vec<Widget> = tabs;
-    toolbar.push(Spacer::new().into());
+    if !MOBILE {
+        toolbar.push(Spacer::new().into());
+    }
     if tab == AddonsTab::Community {
         let app_filter = app.clone();
-        toolbar.push(
-            input(&app.controllers.addon_filter, "Filter addons", 220.0, |_| {})
-                .on_changed(move |value| app_filter.addons.write(|a| a.filter = value))
-                .into(),
-        );
+        let field = input(&app.controllers.addon_filter, "Filter addons", 220.0, |_| {})
+            .on_changed(move |value| app_filter.addons.write(|a| a.filter = value));
+        let clear = app.clone();
+        let field = search_field(&app.controllers.addon_filter, field, move || {
+            clear.addons.write(|a| a.filter = String::new());
+        });
+        toolbar.push(if MOBILE { Flexible::new(field).into() } else { field });
     }
 
     let list: Widget = match tab {
@@ -167,9 +187,9 @@ pub fn screen(app: &App) -> Widget {
             smooth(
                 &controller,
                 ListView::builder(items.len(), move |index| {
-                    items.get(index).map(|addon| addon_card(&app, addon, true, true)).unwrap_or_else(|| SizedBox::shrink().into())
+                    items.get(index).map(|addon| addon_card(&app, addon, true, true, stacked)).unwrap_or_else(|| SizedBox::shrink().into())
                 })
-                .item_extent(CARD_HEIGHT)
+                .item_extent(card_height(stacked))
                 .padding(PAGE_PADDING)
                 .physics(motion::APP_SCROLLED)
                 .controller(controller.clone()),
@@ -203,9 +223,9 @@ pub fn screen(app: &App) -> Widget {
                             i.transport_url == addon.transport_url
                                 || i.manifest.id == addon.manifest.id
                         });
-                        addon_card(&app, addon, is_installed, false)
+                        addon_card(&app, addon, is_installed, false, stacked)
                     })
-                    .item_extent(CARD_HEIGHT)
+                    .item_extent(card_height(stacked))
                     .padding(PAGE_PADDING)
                     .physics(motion::APP_SCROLLED)
                     .controller(controller.clone()),
@@ -225,7 +245,7 @@ pub fn screen(app: &App) -> Widget {
         vec![install.into()],
         vcol(vec![
             Padding::new(
-                EdgeInsets::only(32.0, 0.0, 32.0, 14.0),
+                EdgeInsets::only(GUTTER, 0.0, GUTTER, 14.0),
                 Row::new(toolbar).cross_axis_alignment(CrossAxisAlignment::Center),
             )
             .into(),

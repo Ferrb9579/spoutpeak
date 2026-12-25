@@ -44,17 +44,20 @@ fn pick_chip(glyph: Glyph, label: String, selected: bool, on_click: impl Fn() + 
     .into()
 }
 
+/// The height of a line of filter chips.
+const CHIP_BAR: f32 = 34.0;
+
+thread_local! {
+    /// Library: the name of a new playlist is being typed.
+    static NAMING_PLAYLIST: Signal<bool> = Signal::new(false);
+}
+
 fn chip_bar(app: &App, key: &str, chips: Vec<Widget>) -> Widget {
-    let mut spaced = Vec::with_capacity(chips.len() * 2);
-    for chip in chips {
-        spaced.push(chip);
-        spaced.push(hgap(8.0));
-    }
-    Container::new()
-        .height(42.0)
-        .padding(EdgeInsets::only(32.0, 0.0, 32.0, 12.0))
-        .child(horizontal_scroller(&app.controllers.row(key), row(spaced)))
-        .into()
+    Padding::new(
+        EdgeInsets::only(GUTTER - EDGE, 0.0, GUTTER - EDGE, 8.0),
+        chip_strip(app, key, CHIP_BAR, 8.0, chips),
+    )
+    .into()
 }
 
 // ------------------------------------------------------------------- board
@@ -80,7 +83,7 @@ fn continue_watching(app: &App) -> Option<Widget> {
         &app.controllers.row("continue-watching"),
         count,
         size.width + CARD_GAP,
-        size.height + CARD_TEXT,
+        size.height + card_text(),
         move |index| {
             let Some(item) = items.get(index) else { return SizedBox::shrink().into() };
             let caption = if item.state.duration > 0.0 {
@@ -103,7 +106,7 @@ fn continue_watching(app: &App) -> Option<Widget> {
     );
     Some(
         col(vec![
-            text("Continue watching", 17.0, FontWeight::W600, TEXT).into(),
+            inset(text("Continue watching", 17.0, FontWeight::W600, TEXT)),
             gap(10.0),
             strip,
             gap(22.0),
@@ -113,9 +116,14 @@ fn continue_watching(app: &App) -> Option<Widget> {
     )
 }
 
+/// Phones show the slide dots in a strip this tall under the buttons.
+const HERO_DOTS: f32 = if MOBILE { 20.0 } else { 0.0 };
+
 /// A near-widescreen canvas keeps landscape artwork close to its original crop.
-fn hero_height(width: f32) -> f32 {
-    (width * 0.5).max(340.0)
+/// On a phone held sideways it stays short enough to be seen whole.
+fn hero_height(context: &incular::widgets::BuildContext<'_>, width: f32) -> f32 {
+    let height = (width * 0.5).max(340.0);
+    if MOBILE { height.min((MediaQuery::size_of(context).height - 100.0).max(210.0)) } else { height }
 }
 
 /// One continuous artwork surface, without a separate area reserved for copy.
@@ -166,7 +174,7 @@ fn hero_caption(copy: Widget, description: Option<&str>, hovered: Signal<bool>,
     width: f32, height: f32, inset: f32) -> Widget {
     let compact = width < 800.0;
     let copy_width = width - inset * 2.0 - if compact { 0.0 } else { 250.0 };
-    let baseline = inset + if compact { 56.0 } else { 0.0 };
+    let baseline = inset + HERO_DOTS + if compact { 56.0 } else { 0.0 };
     let Some(description) = description.filter(|description| !description.trim().is_empty()) else {
         return Positioned::new(copy).left(inset).width(copy_width).bottom(baseline).into();
     };
@@ -210,9 +218,9 @@ fn hero_caption(copy: Widget, description: Option<&str>, hovered: Signal<bool>,
 
 fn hero(app: &App, meta: &Meta, source: &str, hovered: Signal<bool>) -> Widget {
     let (app, meta, source) = (app.clone(), meta.clone(), source.to_owned());
-    LayoutBuilder::new(move |_, constraints| {
+    LayoutBuilder::new(move |context, constraints| {
         let width = constraints.max_width().clamp(320.0, 2400.0);
-        let height = hero_height(width);
+        let height = hero_height(context, width);
         let inset = if width >= 800.0 { 28.0 } else { 22.0 };
         let art = meta.background.as_deref().or(meta.poster.as_deref());
         let mut facts: Vec<String> = Vec::new();
@@ -255,7 +263,7 @@ fn hero(app: &App, meta: &Meta, source: &str, hovered: Signal<bool>) -> Widget {
         let actions: Widget = if width >= 800.0 {
             Positioned::new(actions).right(inset).bottom(inset).into()
         } else {
-            Positioned::new(actions).left(inset).bottom(inset).into()
+            Positioned::new(actions).left(inset).bottom(inset + HERO_DOTS).into()
         };
 
         let surface = |color: Color| -> Widget {
@@ -275,13 +283,20 @@ fn hero(app: &App, meta: &Meta, source: &str, hovered: Signal<bool>) -> Widget {
                 // leaving the scene above it unobstructed.
                 Container::new().width(width).height(height).decoration(BoxDecoration::new().gradient(LinearGradient::new(
                     Offset::ZERO, Offset::new(0.0, height),
-                    GradientStops::new(vec![
+                    // On phones the caption reaches higher up the art.
+                    GradientStops::new(if MOBILE { vec![
+                        GradientStop { offset: 0.0, color: Color::TRANSPARENT },
+                        GradientStop { offset: 0.30, color: Color::TRANSPARENT },
+                        GradientStop { offset: 0.55, color: Color::rgba(6, 9, 10, 140) },
+                        GradientStop { offset: 0.75, color: Color::rgba(6, 9, 10, 205) },
+                        GradientStop { offset: 1.0, color: Color::rgba(6, 9, 10, 245) },
+                    ] } else { vec![
                         GradientStop { offset: 0.0, color: Color::TRANSPARENT },
                         GradientStop { offset: 0.40, color: Color::TRANSPARENT },
                         GradientStop { offset: 0.65, color: Color::rgba(6, 9, 10, 55) },
                         GradientStop { offset: 0.82, color: Color::rgba(6, 9, 10, 185) },
                         GradientStop { offset: 1.0, color: Color::rgba(6, 9, 10, 245) },
-                    ]),
+                    ] }),
                 ))).into(),
                 caption,
                 actions,
@@ -320,9 +335,9 @@ fn featured_carousel(app: &App, slides: Vec<(Meta, String)>) -> Widget {
     let carousel = app.board.peek(|board| board.carousel.clone());
     let hovered = Signal::new(carousel.hovered.get());
     let last_ready = Rc::new(std::cell::RefCell::new(None::<Widget>));
-    LayoutBuilder::new(move |_, constraints| {
+    LayoutBuilder::new(move |context, constraints| {
         let width = constraints.max_width().clamp(320.0, 2400.0);
-        let height = hero_height(width);
+        let height = hero_height(context, width);
         let (app, slides, carousel) = (app.clone(), slides.clone(), carousel.clone());
         let hovered = hovered.clone();
         let last_ready = last_ready.clone();
@@ -357,8 +372,13 @@ fn featured_carousel(app: &App, slides: Vec<(Meta, String)>) -> Widget {
                     .fit(incular::widgets::StackFit::Expand).into()))];
             if count > 1 {
                 let previous = carousel.clone();
-                let mut controls = vec![carousel_button(icons::chevron_left(), "Previous featured title",
-                    move || previous.advance(-1, count)), hgap(4.0)];
+                // Phones swipe between slides: only the dots are shown.
+                let mut controls = Vec::new();
+                if !MOBILE {
+                    controls.push(carousel_button(icons::chevron_left(), "Previous featured title",
+                        move || previous.advance(-1, count)));
+                    controls.push(hgap(4.0));
+                }
                 // Keep all slides accessible without letting the dots cover the artwork.
                 let visible = count.min(7);
                 let start = index.saturating_sub(visible / 2).min(count - visible);
@@ -379,10 +399,12 @@ fn featured_carousel(app: &App, slides: Vec<(Meta, String)>) -> Widget {
                         .accessibility_label(format!("Show featured title {} of {count}", target + 1)));
                 }
                 let next = carousel.clone();
-                controls.push(hgap(4.0));
-                controls.push(carousel_button(icons::chevron_right(), "Next featured title",
-                    move || next.advance(1, count)));
-                if !incular::animation::disable_animations() {
+                if !MOBILE {
+                    controls.push(hgap(4.0));
+                    controls.push(carousel_button(icons::chevron_right(), "Next featured title",
+                        move || next.advance(1, count)));
+                }
+                if !MOBILE && !incular::animation::disable_animations() {
                     let toggle = carousel.clone();
                     let label = if paused { "Resume featured rotation" } else { "Pause featured rotation" };
                     controls.push(hgap(6.0));
@@ -390,11 +412,16 @@ fn featured_carousel(app: &App, slides: Vec<(Meta, String)>) -> Widget {
                             toggle.toggle_pause();
                         }));
                 }
+                if MOBILE {
+                    layers.push(Positioned::new(Align::new(Alignment::CENTER, row(controls)))
+                        .left(0.0).right(0.0).bottom(6.0).height(28.0).into());
+                } else {
                 let controls = Container::new().radius(22.0)
                     .color(Color::rgba(6, 9, 10, 150))
                     .padding(EdgeInsets::symmetric(8.0, 5.0))
                     .child(row(controls));
                 layers.push(Positioned::new(controls).right(18.0).top(18.0).into());
+                }
             }
             let enter = carousel.clone();
             let exit = carousel.clone();
@@ -404,6 +431,8 @@ fn featured_carousel(app: &App, slides: Vec<(Meta, String)>) -> Widget {
             let distance = Rc::new(std::cell::Cell::new(0.0f32));
             let start = distance.clone();
             let update = distance.clone();
+            // Phones: the whole picture opens the title, not just the button.
+            let (tapped, target) = (app.clone(), meta.clone());
             let gestures = GestureDetector::new(
                 ClipRRect::new(20.0, SizedBox::new().height(height).child(
                     Stack::new(layers).fit(incular::widgets::StackFit::Expand),
@@ -416,6 +445,8 @@ fn featured_carousel(app: &App, slides: Vec<(Meta, String)>) -> Widget {
                     swipe.advance(if distance.get() < 0.0 { 1 } else { -1 }, count);
                 }
             });
+            let gestures =
+                if MOBILE { gestures.on_tap(move || tapped.open_detail(target.clone())) } else { gestures };
             MouseRegion::new(gestures)
                 .on_enter(move |_| { enter.hover(true); reveal.set(true); })
                 .on_exit(move |_| { exit.hover(false); conceal.set(false); })
@@ -428,7 +459,7 @@ pub fn board(app: &App) -> Widget {
     let (rows, featured) = app.board.read(|board| (board.rows.clone(), board.featured.clone()));
     let mut sections: Vec<Widget> = Vec::new();
     if !featured.is_empty() {
-        sections.push(featured_carousel(app, featured));
+        sections.push(inset(featured_carousel(app, featured)));
         sections.push(gap(26.0));
     }
     sections.extend(continue_watching(app));
@@ -442,20 +473,38 @@ pub fn board(app: &App) -> Widget {
                 .into(),
         );
     }
-    smooth(
+    let list = smooth(
         &app.controllers.board,
         SingleChildScrollView::new(Padding::new(
-            EdgeInsets::only(32.0, 12.0, 32.0, 32.0),
+            EdgeInsets::only(GUTTER - EDGE, 12.0, GUTTER - EDGE, 32.0),
             col(sections).cross_axis_alignment(CrossAxisAlignment::Stretch),
         ))
         .physics(motion::APP_SCROLLED)
         .controller(app.controllers.board.clone()),
-    )
+    );
+    if !MOBILE {
+        return list;
+    }
+    // Desktop has a button for this in the title bar.
+    let app = app.clone();
+    incular::material::RefreshIndicator::new(list, move |done| {
+        app.load_board();
+        // The rows show their own loading state from here.
+        done.complete();
+    })
+    .color(TEXT)
+    .background_color(Color::rgba(40, 40, 40, 255))
+    .into()
 }
 
 // ---------------------------------------------------------------- discover
 
 pub fn discover(app: &App) -> Widget {
+    let app = app.clone();
+    Builder::new(move |context| discover_page(&app, super::sideways(context))).into()
+}
+
+fn discover_page(app: &App, sideways: bool) -> Widget {
     let catalogs = app.discover_catalogs();
     let (kind, catalog_key, genre, items, loading, exhausted, error) = app.discover.read(|d| {
         (
@@ -483,7 +532,7 @@ pub fn discover(app: &App) -> Widget {
                 app.select_discover_kind(value.clone())
             })
         })
-        .collect();
+        .collect::<Vec<Widget>>();
 
     let catalog_chips = catalogs
         .iter()
@@ -498,10 +547,13 @@ pub fn discover(app: &App) -> Widget {
         .collect();
 
     let current = catalogs.iter().find(|c| c.key() == catalog_key);
-    let mut bars = vec![
-        chip_bar(app, "chips:discover-kind", kind_chips),
-        chip_bar(app, "chips:discover-catalog", catalog_chips),
-    ];
+    // Sideways the kinds share the title's line, to leave height for posters.
+    let (header, mut bars) = if sideways {
+        (vec![Wrap::new(kind_chips).spacing(8.0).run_spacing(8.0).into()], Vec::new())
+    } else {
+        (Vec::new(), vec![chip_bar(app, "chips:discover-kind", kind_chips)])
+    };
+    bars.push(chip_bar(app, "chips:discover-catalog", catalog_chips));
     if let Some(current) = current {
         let options = current.catalog.genre_options();
         if !options.is_empty() {
@@ -532,7 +584,7 @@ pub fn discover(app: &App) -> Widget {
     } else if items.is_empty() && loading {
         loading_page("Loading…")
     } else if items.is_empty() {
-        Padding::new(PAGE_PADDING, notice("Nothing here.", MUTED)).into()
+        Padding::new(PAGE_PADDING, notice("This catalog has nothing for this filter.", MUTED)).into()
     } else {
         poster_grid(
             app,
@@ -552,7 +604,7 @@ pub fn discover(app: &App) -> Widget {
     children.push(Expanded::new(body).into());
     page(
         "Discover",
-        vec![],
+        header,
         Column::new(children)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .into(),
@@ -609,16 +661,31 @@ pub fn library(app: &App) -> Widget {
         let create = |app: &App| {
             if let Some(id) = app.create_playlist(&app.controllers.playlist_name.text()) {
                 app.controllers.playlist_name.set_text("");
+                NAMING_PLAYLIST.with(|naming| naming.set(false));
                 app.library_view.write(|v| v.playlist = Some(id));
             }
         };
-        list_chips.push(hgap(8.0));
-        list_chips.push(
-            input(&app.controllers.playlist_name, "New playlist", 170.0, move |_| create(&submit))
-                .size(Size::new(170.0, 30.0))
-                .into(),
-        );
-        list_chips.push(small_icon_button(icons::plus(), None, Tone::Neutral, move || create(&click)));
+        let naming = NAMING_PLAYLIST.with(Signal::clone);
+        if naming.get() {
+            list_chips.push(
+                input(&app.controllers.playlist_name, "Playlist name", 170.0, move |_| create(&submit))
+                    .size(Size::new(170.0, CHIP_BAR))
+                    .focus_node(app.controllers.playlist_focus.clone())
+                    .into(),
+            );
+            list_chips.push(small_button("Create", Tone::Primary, move || create(&click)));
+            list_chips.push(
+                small_icon_button(icons::x(), None, Tone::Ghost, move || { naming.set(false); }).accessibility_label("Cancel"),
+            );
+        } else {
+            list_chips.push(pick_chip(icons::plus(), "New playlist".to_owned(), false, {
+                let focus = app.controllers.playlist_focus.clone();
+                move || {
+                    naming.set(true);
+                    focus.request_focus();
+                }
+            }));
+        }
     }
 
     // Status filter, with how many titles each has.
@@ -701,12 +768,15 @@ pub fn library(app: &App) -> Widget {
     let statuses: Rc<HashMap<String, WatchStatus>> =
         Rc::new(all.iter().filter_map(|i| Some((i.id.clone(), i.status?))).collect());
     let empty = match (&playlist, status) {
-        (Some(_), _) => "This playlist is empty. Add titles from their details page.",
-        (None, Some(_)) => "No titles with this status.",
-        (None, None) => "Your library is empty. Add something from its details page.",
+        (Some(_), _) => ("This playlist is empty", "Add titles from their page, with Playlists."),
+        (None, Some(_)) => ("Nothing here", "No titles in your library have this status."),
+        (None, None) => ("Your library is empty", "Titles you add from their page show up here."),
     };
+    let sortable = metas.len() > 1;
     let body: Widget = if metas.is_empty() {
-        Padding::new(PAGE_PADDING, notice(empty, MUTED)).into()
+        let browse = app.clone();
+        let action = button("Browse titles", Tone::Primary, move || browse.go(crate::state::Route::Discover));
+        empty_page(icons::bookmark(), empty.0, empty.1, Some(action))
     } else {
         poster_grid(
             app,
@@ -730,16 +800,22 @@ pub fn library(app: &App) -> Widget {
             app.delete_playlist(&id)
         }));
     }
+    // Only the filters that have something to choose between.
+    let mut bars = vec![chip_bar(app, "chips:library-lists", list_chips)];
+    if status_chips.len() > 1 {
+        bars.push(chip_bar(app, "chips:library-status", status_chips));
+    }
+    if kinds.len() > 1 || kind.is_some() {
+        bars.push(chip_bar(app, "chips:library-kind", kind_chips));
+    }
+    if sortable {
+        bars.push(chip_bar(app, "chips:library-sort", sort_chips));
+    }
+    bars.push(Expanded::new(body).into());
     page(
         playlist.as_ref().map_or("Library", |p| p.name.as_str()),
         trailing,
-        vcol(vec![
-            chip_bar(app, "chips:library-lists", list_chips),
-            chip_bar(app, "chips:library-status", status_chips),
-            chip_bar(app, "chips:library-kind", kind_chips),
-            chip_bar(app, "chips:library-sort", sort_chips),
-            Expanded::new(body).into(),
-        ])
+        vcol(bars)
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .into(),
     )
@@ -753,13 +829,15 @@ pub fn search(app: &App) -> Widget {
     let (submit, typed) = (app.clone(), app.clone());
     let field = input(
         &app.controllers.search,
-        "Search movies, series, channels…",
-        460.0,
+        "Movies, series, channels…",
+        if MOBILE { 720.0 } else { 460.0 },
         move |value| submit.submit_search(value),
     )
     // No suggestion dropdown here: the page itself lists results as you
     // type, and the recent searches above them.
     .on_changed(move |value| typed.search_typed(value));
+    let clear = app.clone();
+    let field = super::widgets::search_field(&app.controllers.search, field, move || clear.search_typed(String::new()));
     let go = {
         let app = app.clone();
         button("Search", Tone::Primary, move || {
@@ -767,50 +845,42 @@ pub fn search(app: &App) -> Widget {
         })
     };
     // Up to 460 wide; narrower on a phone so the buttons still fit.
-    let mut bar: Vec<Widget> = vec![Flexible::new(field).into(), hgap(10.0), go];
-    if !query.is_empty() {
-        let app = app.clone();
-        bar.push(hgap(8.0));
-        bar.push(button("Clear", Tone::Ghost, move || {
-            app.controllers.search.set_text("");
-            app.run_search(String::new());
-        }));
+    let mut bar: Vec<Widget> = vec![Flexible::new(field).into()];
+    // Results come as you type, and the phone's keyboard has its own key.
+    if !MOBILE {
+        bar.extend([hgap(10.0), go]);
     }
 
     let mut sections: Vec<Widget> = Vec::new();
+    let mut blank = None;
     if query.is_empty() {
         if recent.is_empty() {
-            sections.push(notice(
-                "Results appear as you type, from every installed addon that supports search.",
-                MUTED,
+            blank = Some(empty_page(
+                icons::search(),
+                "Find something to watch",
+                "Results appear as you type, from every addon that supports search.",
+                None,
             ));
         } else {
             let mut chips: Vec<Widget> = Vec::new();
             for entry in recent {
                 let app = app.clone();
                 chips.push(chip(entry.clone(), false, move || app.submit_search(entry.clone())));
-                chips.push(hgap(8.0));
             }
             let clear = app.clone();
-            sections.push(
+            sections.push(inset(
                 hrow(vec![
                     text("Recent searches", 15.0, FontWeight::W600, TEXT).into(),
                     hgap(12.0),
                     small_button("Clear", Tone::Ghost, move || clear.clear_recent_searches()),
                 ])
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .into(),
-            );
+                .cross_axis_alignment(CrossAxisAlignment::Center),
+            ));
             sections.push(gap(12.0));
-            sections.push(
-                SizedBox::new()
-                    .height(34.0)
-                    .child(horizontal_scroller(&app.controllers.row("chips:search"), row(chips)))
-                    .into(),
-            );
+            sections.push(chip_strip(app, "chips:search", 34.0, 8.0, chips));
         }
     } else if rows.is_empty() {
-        sections.push(notice("No installed addon supports search.", MUTED));
+        sections.push(inset(notice("No installed addon supports search.", MUTED)));
     } else {
         let pending = rows.iter().any(|r| r.items == Load::Loading);
         let found: Vec<Widget> = rows
@@ -819,7 +889,8 @@ pub fn search(app: &App) -> Widget {
             .filter_map(|row| catalog_section(app, row))
             .collect();
         if found.is_empty() && !pending {
-            sections.push(notice(format!("No results for “{query}”."), MUTED));
+            let title = format!("No results for “{query}”");
+            blank = Some(empty_page(icons::search(), &title, "Check the spelling, or try fewer words.", None));
         }
         sections.extend(found);
     }
@@ -829,19 +900,19 @@ pub fn search(app: &App) -> Widget {
         vec![],
         vcol(vec![
             Padding::new(
-                EdgeInsets::only(32.0, 0.0, 32.0, 14.0),
+                EdgeInsets::only(GUTTER, 0.0, GUTTER, 14.0),
                 row(bar),
             )
             .into(),
-            Expanded::new(smooth(
+            Expanded::new(blank.unwrap_or_else(|| smooth(
                 &app.controllers.search_results,
                 SingleChildScrollView::new(Padding::new(
-                    PAGE_PADDING,
+                    EdgeInsets::only(GUTTER - EDGE, 6.0, GUTTER - EDGE, 32.0),
                     col(sections).cross_axis_alignment(CrossAxisAlignment::Stretch),
                 ))
                 .physics(motion::APP_SCROLLED)
                 .controller(app.controllers.search_results.clone()),
-            ))
+            )))
             .into(),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Stretch)

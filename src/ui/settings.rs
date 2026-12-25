@@ -19,6 +19,10 @@ const LANGUAGES: &[&str] = &[
 const STACKED_ROW_WIDTH: f32 = 560.0;
 
 fn setting_row(label: &str, hint: &str, control: Widget) -> Widget {
+    labeled_row(label, hint, control, false)
+}
+
+fn labeled_row(label: &str, hint: &str, control: Widget, beside: bool) -> Widget {
     let caption: Widget = col(vec![
         text(label, 14.0, FontWeight::W500, TEXT).into(),
         gap(2.0),
@@ -26,8 +30,14 @@ fn setting_row(label: &str, hint: &str, control: Widget) -> Widget {
     ])
     .into();
     let row = LayoutBuilder::new(move |_, constraints| {
+        if constraints.max_width() < STACKED_ROW_WIDTH && beside {
+            return hrow(vec![Expanded::new(caption.clone()).into(), hgap(16.0), control.clone()])
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into();
+        }
         if constraints.max_width() < STACKED_ROW_WIDTH {
-            return col(vec![caption.clone(), gap(10.0), control.clone()])
+            let control = Align::new(Alignment::CENTER_LEFT, control.clone()).into();
+            return col(vec![caption.clone(), gap(10.0), control])
                 .cross_axis_alignment(CrossAxisAlignment::Stretch)
                 .into();
         }
@@ -59,6 +69,11 @@ fn choices<T: Copy + PartialEq + 'static>(
     .into()
 }
 
+thread_local! {
+    /// The language list that is open on a phone.
+    static LANGUAGES_OPEN: Signal<Option<usize>> = Signal::new(None);
+}
+
 fn language_choices(
     app: &App,
     current: &str,
@@ -74,26 +89,53 @@ fn language_choices(
             .iter()
             .map(|code| (language_name(code), (*code).to_owned())),
     );
-    Wrap::new(options.into_iter().map(|(label, value)| {
-        let app = app.clone();
-        let selected = value == current;
-        chip(label, selected, move || {
-            let value = value.clone();
-            app.update_settings(|s| apply(s, value))
-        })
-    }))
-    .spacing(8.0)
-    .run_spacing(8.0)
+    let (app, current) = (app.clone(), current.to_owned());
+    // Subtitles can be off, audio cannot: that tells the two lists apart.
+    let list = usize::from(allow_off);
+    Builder::new(move |_| {
+        // Phones show only the choice until asked: the languages fill a screen.
+        let open = !MOBILE || LANGUAGES_OPEN.with(|open| open.get()) == Some(list);
+        let mut chips: Vec<Widget> = options
+            .iter()
+            .filter(|(_, value)| open || *value == current)
+            .map(|(label, value)| {
+                let (app, value) = (app.clone(), value.clone());
+                chip(label.clone(), value == current, move || {
+                    LANGUAGES_OPEN.with(|open| open.set(None));
+                    let value = value.clone();
+                    app.update_settings(|s| apply(s, value))
+                })
+            })
+            .collect();
+        if !open {
+            chips.push(chip("Change", false, move || {
+                LANGUAGES_OPEN.with(|open| open.set(Some(list)));
+            }));
+        }
+        Wrap::new(chips).spacing(8.0).run_spacing(8.0).into()
+    })
     .into()
 }
 
 fn toggle(app: &App, on: bool, apply: fn(&mut Settings, bool)) -> Widget {
-    choices(
-        app,
-        vec![("On".to_owned(), true), ("Off".to_owned(), false)],
-        on,
-        apply,
-    )
+    let app = app.clone();
+    switch(on, move |value| app.update_settings(|s| apply(s, value)))
+}
+
+fn switch(on: bool, change: impl Fn(bool) + 'static) -> Widget {
+    incular::controls::Switch::new(on)
+        .active_track_color(ACCENT)
+        .active_thumb_color(BG)
+        .inactive_track_color(GLASS_HI)
+        .inactive_thumb_color(MUTED)
+        .outline_width(0.0)
+        .on_changed(change)
+        .into()
+}
+
+/// A row whose control is a switch: narrow rows keep it beside the label.
+fn switch_row(label: &str, hint: &str, switch: Widget) -> Widget {
+    labeled_row(label, hint, switch, true)
 }
 
 /// Card title with a leading library icon.
@@ -110,28 +152,21 @@ fn seconds(values: &[u32]) -> Vec<(String, u32)> {
     values.iter().map(|v| (format!("{v}s"), *v)).collect()
 }
 
-/// On / Off for a Board setting; the Board is rebuilt to match.
+/// A switch for a Board setting; the Board is rebuilt to match.
 fn board_toggle(app: &App, on: bool, apply: fn(&mut Settings, bool)) -> Widget {
-    Wrap::new([("On", true), ("Off", false)].map(|(label, value)| {
-        let app = app.clone();
-        chip(label, value == on, move || {
-            if value != on {
-                app.update_settings(|s| apply(s, value));
-                app.load_board();
-            }
-        })
-    }))
-    .spacing(8.0)
-    .run_spacing(8.0)
-    .into()
+    let app = app.clone();
+    switch(on, move |value| {
+        app.update_settings(|s| apply(s, value));
+        app.load_board();
+    })
 }
 
 /// The Board: its Spotlight and where the Spotlight's titles come from.
 fn board_card(app: &App, settings: &Settings) -> Widget {
     let mut children = vec![
-        titled(icons::house(), "Board"),
+        titled(icons::house(), "Home"),
         gap(8.0),
-        setting_row(
+        switch_row(
             "Show Spotlight",
             "The rotating titles at the top of Home.",
             board_toggle(app, settings.show_spotlight, |s, v| s.show_spotlight = v),
@@ -153,13 +188,17 @@ fn board_card(app: &App, settings: &Settings) -> Widget {
         children.push(gap(6.0));
         // Lined up with the controls column of the rows around it. Aligned, so
         // the card does not stretch it past its artwork.
-        children.push(Padding::new(
-            EdgeInsets::only(270.0, 0.0, 0.0, 0.0),
-            Align::new(Alignment::CENTER_LEFT, super::spotlight::preview(app)),
-        ).into());
+        let preview = super::spotlight::preview(app);
+        children.push(LayoutBuilder::new(move |_, constraints| {
+            let inset = if constraints.max_width() < STACKED_ROW_WIDTH { 0.0 } else { 270.0 };
+            Padding::new(
+                EdgeInsets::only(inset, 0.0, 0.0, 0.0),
+                Align::new(Alignment::CENTER_LEFT, preview.clone()),
+            ).into()
+        }).into());
         children.push(gap(6.0));
-        children.push(setting_row(
-            "Show their rows on the Board",
+        children.push(switch_row(
+            "Show their rows on Home",
             "Off: the Spotlight's catalogs appear only in the Spotlight.",
             board_toggle(app, settings.spotlight_rows_on_board, |s, v| s.spotlight_rows_on_board = v),
         ));
@@ -221,7 +260,7 @@ fn autoplay_card(app: &App, settings: &Settings) -> Widget {
     let children: Vec<Widget> = vec![
         titled(icons::skip_forward(), "Auto-play"),
         gap(6.0),
-        setting_row(
+        switch_row(
             "Play next episode",
             "Continue automatically when one ends",
             toggle(app, settings.autoplay_next, |s, v| s.autoplay_next = v),
@@ -236,7 +275,7 @@ fn autoplay_card(app: &App, settings: &Settings) -> Widget {
                 |s, v| s.up_next_seconds = v,
             ),
         ),
-        setting_row(
+        switch_row(
             "Resume playback",
             "Start where you stopped last time",
             toggle(app, settings.resume_playback, |s, v| s.resume_playback = v),
@@ -266,16 +305,20 @@ fn voice_choices<T: Copy + PartialEq + 'static>(
     .into()
 }
 
+fn voice_switch(app: &App, on: bool, apply: fn(&mut VoiceSettings, bool)) -> Widget {
+    let app = app.clone();
+    switch(on, move |value| app.update_settings(|s| apply(&mut s.voice, value)))
+}
+
 fn voice_card(app: &App, settings: &Settings) -> Widget {
     let voice = settings.voice;
-    let on_off = || vec![("On".to_owned(), true), ("Off".to_owned(), false)];
     let children: Vec<Widget> = vec![
         titled(icons::microphone(), "Voice chat"),
         gap(6.0),
-        setting_row(
+        switch_row(
             "Echo cancellation",
             "Keeps the film and others' voices out of your microphone, even without headphones",
-            voice_choices(app, on_off(), voice.echo_cancellation, |v, on| v.echo_cancellation = on),
+            voice_switch(app, voice.echo_cancellation, |v, on| v.echo_cancellation = on),
         ),
         setting_row(
             "Noise suppression",
@@ -287,10 +330,10 @@ fn voice_card(app: &App, settings: &Settings) -> Widget {
                 |v, level| v.noise_suppression = level,
             ),
         ),
-        setting_row(
+        switch_row(
             "Automatic gain",
             "Evens out your volume whether you're near the microphone or not",
-            voice_choices(app, on_off(), voice.auto_gain, |v, on| v.auto_gain = on),
+            voice_switch(app, voice.auto_gain, |v, on| v.auto_gain = on),
         ),
         setting_row(
             "Microphone sensitivity",
@@ -458,9 +501,9 @@ fn ai_card(app: &App, settings: &Settings) -> Widget {
         titled(icons::type_(), "Local AI"), gap(8.0),
         muted("Keeps subtitles in time with the audio. Runs on this PC; nothing is uploaded."),
         gap(4.0),
-        setting_row("Enable local AI", "Allow the on-device tools", toggle(app,
+        switch_row("Enable local AI", "Allow the on-device tools", toggle(app,
             settings.local_ai_enabled, |s, v| s.local_ai_enabled = v)),
-        setting_row("Automatic subtitle sync", "Aligns same-language subtitles to the speech as you watch",
+        switch_row("Automatic subtitle sync", "Aligns same-language subtitles to the speech as you watch",
             toggle(app, settings.automatic_subtitle_sync, |s, v| s.automatic_subtitle_sync = v)),
         gap(8.0),
     ];
@@ -584,7 +627,7 @@ fn playback_card(app: &App, settings: &Settings) -> Widget {
             |s, v| s.max_video_height = v,
         ),
     ));
-    children.push(setting_row(
+    children.push(switch_row(
         "Hardware decoding",
         "Let ffmpeg use the GPU when it can",
         toggle(app, settings.hardware_decoding, |s, v| s.hardware_decoding = v),

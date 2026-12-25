@@ -1,0 +1,21 @@
+# How `cargo incular` builds and packages this app.
+
+[app]
+# Shown under the app icon.
+name = "Spoutpeak"
+# The Android applicationId, and the iOS bundle id with each _ as -.
+id = "io.github.ferrb9579.spoutpeak"
+# Android versionCode and iOS CFBundleVersion: raise it for every store upload.
+build = 1
+# The version people see; the package version when left out.
+# version = "1.0.0"
+
+[android]
+min-sdk = 26
+# <uses-permission>s beyond INTERNET, like "android.permission.CAMERA".
+permissions = []
+
+[ios]
+deployment-target = "16.0"
+# Info.plist entries, like NSCameraUsageDescription = "Scans receipts".
+info = {}

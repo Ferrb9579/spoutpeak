@@ -10,7 +10,10 @@ use crate::util::{format_bytes, format_speed, format_time};
 use incular::prelude::*;
 use std::rc::Rc;
 
-const ROW_HEIGHT: f32 = 128.0;
+/// `stacked`: an upright phone puts the buttons under the text.
+fn row_height(stacked: bool) -> f32 {
+    scaled(128.0) + if stacked { 38.0 } else { 0.0 }
+}
 /// Secondary lines on a row: brighter than `MUTED`, since the row sits on
 /// glass over whatever colours the ambient backdrop has.
 const DETAIL: Color = Color::rgba(205, 205, 205, 255);
@@ -146,7 +149,7 @@ fn row_actions(app: &App, item: &Download) -> Vec<Widget> {
     actions
 }
 
-fn download_row(app: &App, item: &Download) -> Widget {
+fn download_row(app: &App, item: &Download, stacked: bool) -> Widget {
     let (status, status_color) = status_line(item);
     let mut info: Vec<Widget> = vec![
         line(item.title.clone(), 14.5, FontWeight::W600, TEXT),
@@ -165,10 +168,27 @@ fn download_row(app: &App, item: &Download) -> Widget {
         info.push(line(swarm_line(swarm), 12.0, FontWeight::W400, MUTED));
     }
 
+    let poster = net_image(item.poster.as_deref(), 52.0, 76.0, 8.0, 160, &item.title);
+    let info = Expanded::new(col(info).cross_axis_alignment(CrossAxisAlignment::Stretch)).into();
+    let actions = row(row_actions(app, item)).into();
+    let content: Widget = if stacked {
+        vcol(vec![
+            hrow(vec![poster, hgap(14.0), info]).cross_axis_alignment(CrossAxisAlignment::Center).into(),
+            gap(10.0),
+            Align::new(Alignment::CENTER_RIGHT, actions).height_factor(1.0).into(),
+        ])
+        .main_axis_alignment(MainAxisAlignment::Center)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+    } else {
+        hrow(vec![poster, hgap(16.0), info, hgap(16.0), actions])
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into()
+    };
     Padding::new(
         EdgeInsets::only(0.0, 0.0, 0.0, 12.0),
         Container::new()
-            .height(ROW_HEIGHT - 12.0)
+            .height(row_height(stacked) - 12.0)
             .padding(EdgeInsets::symmetric(16.0, 0.0))
             .alignment(Alignment::CENTER_LEFT)
             .decoration(
@@ -176,21 +196,17 @@ fn download_row(app: &App, item: &Download) -> Widget {
                     .color(GLASS_TINT)
                     .border_radius(BorderRadius::all(Radius::circular(16.0))),
             )
-            .child(
-                hrow(vec![
-                    net_image(item.poster.as_deref(), 52.0, 76.0, 8.0, 160, &item.title),
-                    hgap(16.0),
-                    Expanded::new(col(info)).into(),
-                    hgap(16.0),
-                    row(row_actions(app, item)).into(),
-                ])
-                .cross_axis_alignment(CrossAxisAlignment::Center),
-            ),
+            .child(content),
     )
     .into()
 }
 
 pub fn screen(app: &App) -> Widget {
+    let app = app.clone();
+    Builder::new(move |context| build(&app, MOBILE && !super::sideways(context))).into()
+}
+
+fn build(app: &App, stacked: bool) -> Widget {
     let items: Rc<Vec<Download>> = Rc::new(app.downloads.read(|list| list.clone()));
     let open = app.clone();
     let folder = downloads::folder().to_string_lossy().into_owned();
@@ -229,23 +245,21 @@ pub fn screen(app: &App) -> Widget {
         }),
     ]); }
     let body: Widget = if items.is_empty() {
-        Padding::new(
-            PAGE_PADDING,
-            notice(
-                "Nothing downloaded yet. Open a title and use the download button next to a stream.",
-                MUTED,
-            ),
+        empty_page(
+            icons::download(),
+            "No downloads yet",
+            "Open a title and use the download button next to a stream.",
+            None,
         )
-        .into()
     } else {
         let controller = app.controllers.downloads.clone();
         let app = app.clone();
         smooth(
             &controller,
             ListView::builder(items.len(), move |index| {
-                items.get(index).map(|item| download_row(&app, item)).unwrap_or_else(|| SizedBox::shrink().into())
+                items.get(index).map(|item| download_row(&app, item, stacked)).unwrap_or_else(|| SizedBox::shrink().into())
             })
-                .item_extent(ROW_HEIGHT)
+                .item_extent(row_height(stacked))
                 .padding(PAGE_PADDING)
                 .physics(motion::APP_SCROLLED)
                 .controller(controller.clone()),
