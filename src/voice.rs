@@ -46,6 +46,9 @@ const SPEAKING: Duration = Duration::from_millis(300);
 /// Why a sound device can't be used.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum DeviceError {
+    #[cfg(target_os = "android")]
+    #[error("not allowed")]
+    NotAllowed,
     #[error("no microphone found")]
     NoMicrophone,
     #[error("unsupported microphone format {0:?}")]
@@ -403,6 +406,10 @@ impl Capture {
 
 fn start_input(shared: &Arc<Shared>) -> Result<cpal::Stream, DeviceError> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    #[cfg(target_os = "android")]
+    if !crate::player::native::may_record() {
+        return Err(DeviceError::NotAllowed);
+    }
     let device = cpal::default_host().default_input_device().ok_or(DeviceError::NoMicrophone)?;
     let failed = |error: cpal::Error| DeviceError::Device(Cause::new(error));
     let supported = device.default_input_config().map_err(failed)?;

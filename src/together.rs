@@ -852,6 +852,18 @@ impl App {
     // ------------------------------------------------------------ voice
 
     pub fn together_voice_join(&self) {
+        if !self.together.connected() || self.together.state.peek(|s| s.voice.joined) {
+            return;
+        }
+        // The answer calls `together_start_voice`.
+        #[cfg(target_os = "android")]
+        crate::player::native::ask_to_record();
+        #[cfg(not(target_os = "android"))]
+        self.together_start_voice();
+    }
+
+    /// Joins voice; without a usable microphone only to listen.
+    pub fn together_start_voice(&self) {
         let together = &self.together;
         if !together.connected() || together.state.peek(|s| s.voice.joined) {
             return;

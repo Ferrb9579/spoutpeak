@@ -18,6 +18,8 @@ enum BuildError {
     Logo,
     #[error("could not write {}: {reason}", .path.display())]
     Icon { path: PathBuf, reason: String },
+    #[error("could not copy {} for Android: {reason}", .path.display())]
+    Android { path: PathBuf, reason: std::io::Error },
     #[cfg(windows)]
     #[error("could not embed the Windows resources: {0}")]
     Resources(#[from] std::io::Error),
@@ -53,6 +55,9 @@ fn run() -> Result<(), BuildError> {
             .map_err(|error| BuildError::Icon { path, reason: error.to_string() })?;
     }
     watch_url();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        android_files(profile)?;
+    }
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
@@ -76,6 +81,50 @@ fn profile_dir(out: &Path) -> Result<&Path, BuildError> {
         .find(|path| path.file_name().is_some_and(|name| name == "build"))
         .and_then(Path::parent)
         .ok_or_else(|| BuildError::NoProfileDir(out.to_owned()))
+}
+
+/// Puts the app's icon and its part of the manifest into the Gradle project
+/// that `cargo incular` generates, which it leaves alone there.
+fn android_files(profile: &Path) -> Result<(), BuildError> {
+    // target/<triple>/<profile>
+    let Some(target) = profile.ancestors().nth(2) else {
+        return Err(BuildError::NoProfileDir(profile.to_owned()));
+    };
+    let sources = target.join("incular/spoutpeak/android/app/src");
+    let from = Path::new("assets/android");
+    println!("cargo:rerun-if-changed={}", from.display());
+    // `main` holds the generated manifest; these are merged into it.
+    for variant in ["debug", "release"] {
+        copy_file(&from.join("AndroidManifest.xml"), &sources.join(variant).join("AndroidManifest.xml"))?;
+    }
+    copy_dir(&from.join("res"), &sources.join("main/res"))
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<(), BuildError> {
+    let failed = |reason| BuildError::Android { path: from.to_owned(), reason };
+    for entry in std::fs::read_dir(from).map_err(failed)? {
+        let path = entry.map_err(failed)?.path();
+        let Some(name) = path.file_name() else { continue };
+        if path.is_dir() {
+            copy_dir(&path, &to.join(name))?;
+        } else {
+            copy_file(&path, &to.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_file(from: &Path, to: &Path) -> Result<(), BuildError> {
+    let copy = || {
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::copy(from, to)
+    };
+    copy().map_err(|reason| BuildError::Android { path: from.to_owned(), reason })?;
+    // Comes back when the generated project was deleted.
+    println!("cargo:rerun-if-changed={}", to.display());
+    Ok(())
 }
 
 /// Build both the PE resource and installer icon from the same SVG. ICO uses

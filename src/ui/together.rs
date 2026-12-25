@@ -554,8 +554,7 @@ fn voice_bar(app: &App, width: f32) -> Widget {
             None if voice.talking => text("Talking", 11.5, FontWeight::W600, GOOD),
             None => text("Voice connected", 11.5, FontWeight::W600, GOOD),
         };
-        children.push(Flexible::new(status.max_lines(Some(2))).into());
-        children.push(Spacer::new().into());
+        children.push(Expanded::new(status.max_lines(Some(2))).into());
         children.push(small_icon_button(icons::end_call(), Some("Leave voice"), Tone::Danger, move || {
             leave.together_voice_leave()
         }));

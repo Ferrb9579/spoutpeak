@@ -79,6 +79,24 @@ debuggable, is named `app-debug.apk`, and carries the debug key's signature.
 - Workaround: run that command, then `gradle assembleRelease` in
   `target/incular/spoutpeak/android`, then `zipalign` and `apksigner` by hand.
 
+### No app icon
+`Incular.toml` has no icon setting, so the generated manifest names none and
+the launcher shows Android's default one.
+- Flutter: the project owns `android/app/src/main/res` and the manifest.
+- Wanted: `[app] icon = "..."`, or a resource directory and a manifest
+  fragment of the project's own.
+- Workaround: `build.rs` copies `assets/android` into the generated project's
+  `src/main/res`, `src/debug` and `src/release`, which `cargo incular` leaves
+  alone and Gradle merges.
+
+### No way to ask for a permission
+`permissions` only declares them. Nothing asks the user at run time, reports
+the answer, or hands out the activity needed to ask from Kotlin.
+- Flutter: plugins get the activity (`ActivityAware`) and the result
+  (`RequestPermissionsResultListener`).
+- Workaround: an `Application` of our own follows the current activity
+  (`android/Microphone.kt`), named by the manifest fragment above.
+
 ### No setting for plain HTTP
 Android refuses plain `http://` to apps whose manifest does not allow it
 (`android:usesCleartextTraffic` or a `networkSecurityConfig`). The manifest is

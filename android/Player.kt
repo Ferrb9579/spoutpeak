@@ -81,6 +81,9 @@ object Player {
             }
             "icons" -> Icons.load(message.getJSONObject("icons"))
             "cue" -> view?.showLine(message.getString("text"))
+            "microphone" -> Microphone.ask(context) { allowed ->
+                send("microphone") { put("allowed", allowed) }
+            }
             "toast" -> Toast.makeText(context, message.getString("text"), Toast.LENGTH_LONG).show()
             else -> {
                 // A command for a video that was replaced meanwhile.

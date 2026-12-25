@@ -16,7 +16,7 @@ use jni::{Env, EnvUnowned, JavaVM, NativeMethod, jni_sig, jni_str};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -119,6 +119,8 @@ enum News {
     Paused,
     Ended,
     Error { reason: String },
+    /// The answer to `ask_to_record`.
+    Microphone { allowed: bool },
     /// A control was used.
     Act { action: String, seconds: f64 },
 }
@@ -135,6 +137,15 @@ fn receive(message: &str) {
     match serde_json::from_str::<Message>(message) {
         Ok(Message { news: News::Act { action, seconds }, .. }) => ui(move |app| act(app, &action, seconds)),
         Ok(Message { news: News::Paused, .. }) => ui(App::paused_by_system),
+        Ok(Message { news: News::Microphone { allowed }, .. }) => {
+            MAY_RECORD.store(allowed, Ordering::Release);
+            ui(move |app| {
+                app.together_start_voice();
+                if !allowed {
+                    app.notify("You can listen, but not talk. To talk, allow the microphone in Android's settings and join again.");
+                }
+            });
+        }
         Ok(message) => {
             let shared = CURRENT.hold().clone();
             if let Some(shared) = shared.filter(|s| s.session == message.session) {
@@ -171,6 +182,21 @@ fn act(app: &App, action: &str, seconds: f64) {
         }
         _ => tracing::warn!(action, "Unknown player action"),
     }
+}
+
+// ------------------------------------------------------------- microphone
+
+static MAY_RECORD: AtomicBool = AtomicBool::new(false);
+
+/// Whether the user lets the app hear them, as of the last answer.
+pub fn may_record() -> bool {
+    MAY_RECORD.load(Ordering::Acquire)
+}
+
+/// Asks for the microphone, unless it is allowed already; voice chat starts
+/// with the answer.
+pub fn ask_to_record() {
+    command(&json!({"do": "microphone"}));
 }
 
 // ------------------------------------------------------------- the engine
@@ -255,7 +281,7 @@ impl Shared {
                 let generation = self.generation.load(Ordering::Acquire);
                 (self.emit)(Event::Error { generation, error: PlaybackError::Failed { reason } });
             }
-            News::Paused | News::Act { .. } => {}
+            News::Paused | News::Microphone { .. } | News::Act { .. } => {}
         }
     }
 }

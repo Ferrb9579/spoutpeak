@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Incular.toml has no settings for. `build.rs` puts this beside the
+     manifest that `cargo incular` generates, and Gradle merges the two. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application
+        android:name="io.github.ferrb9579.spoutpeak.SpoutpeakApplication"
+        android:icon="@mipmap/ic_launcher" />
+</manifest>

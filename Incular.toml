@@ -13,7 +13,7 @@ build = 1
 [android]
 min-sdk = 26
 # <uses-permission>s beyond INTERNET, like "android.permission.CAMERA".
-permissions = []
+permissions = ["android.permission.RECORD_AUDIO"]
 # The video player, in Kotlin, and Media3, which it plays with.
 sources = ["android"]
 dependencies = [
