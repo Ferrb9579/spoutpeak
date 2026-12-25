@@ -315,6 +315,13 @@ const PLAYER_SCENES: &[Scene] = &[
     ("player room", |a| { sign_in(a); enter_room(a); play(a, Menu::Together); }),
     ("player more", |a| play(a, Menu::More)),
     ("player peers", |a| play(a, Menu::Peers)),
+    ("player opening", |a| { play(a, Menu::None); a.player.state.write(|s| s.status = Status::Opening); }),
+    ("player ended", |a| { play(a, Menu::None); a.player.state.write(|s| s.status = Status::Ended); }),
+    ("player error", |a| {
+        play(a, Menu::None);
+        let error = crate::player::engine::PlaybackError::Failed { reason: LONG.into() };
+        a.player.state.write(|s| s.status = Status::Error(error.into()));
+    }),
 ];
 
 /// The two lines of a report that tell which part is meant.
@@ -357,7 +364,9 @@ fn problems(scene: Scene, (width, height): (f32, f32), text_scale: f32, keyboard
             }
             // An empty page would fit everywhere.
             let drawn = runtime.tree().semantics().iter().filter(|(_, node)| node.label.is_some()).count();
-            assert!(drawn >= 5, "{} at {width}x{height} drew only {drawn} labels", scene.0);
+            // A phone's native player draws its own controls.
+            let least = if MOBILE && scene.0.starts_with("player") { 0 } else { 5 };
+            assert!(drawn >= least, "{} at {width}x{height} drew only {drawn} labels", scene.0);
         },
     );
     found.take()
@@ -366,11 +375,9 @@ fn problems(scene: Scene, (width, height): (f32, f32), text_scale: f32, keyboard
 #[test]
 fn every_screen_fits_at_every_size() {
     let mut failures = Vec::new();
-    // There is no player on phones.
-    let player: &[Scene] = if MOBILE { &[] } else { PLAYER_SCENES };
     // The share of the height an on-screen keyboard takes.
     let keyboards: &[f32] = if MOBILE { &[0.0, 0.5] } else { &[0.0] };
-    for scene in SCENES.iter().chain(player) {
+    for scene in SCENES.iter().chain(PLAYER_SCENES) {
         for &size in sizes() {
             for text_scale in TEXT_SCALES {
                 for &keyboard in keyboards {

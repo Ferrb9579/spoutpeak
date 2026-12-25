@@ -59,6 +59,9 @@ sonora = "0.3.0"
 # publishes through ndk-context); the `open` crate has no Android backend.
 [target.'cfg(target_os = "android")'.dependencies]
 webbrowser = "1"
+# Talks to the Media3 player (`src/player/native.rs`).
+jni = "0.22"
+ndk-context = "0.1"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

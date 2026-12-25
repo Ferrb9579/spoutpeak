@@ -60,9 +60,38 @@ which would need a decoder in this process instead of ffmpeg child processes.
   CPU copy and a texture upload per frame, and it limits resolution.
 - Phones do not need this: `AndroidView` and `UiKitView` can show a native
   player (Media3, AVPlayer), as Flutter's `video_player` package does.
-  Spoutpeak has not written that player yet. One limit to plan for: native
-  views show above everything Incular draws, so the controls over the picture
-  have to be native too.
+  On Android Spoutpeak does so (`android/`, `player/native.rs`); iOS has no
+  player yet. Native views show above everything Incular draws, so the
+  controls over the picture are native too, a copy of the desktop's bar.
+
+## Android builds
+
+### `cargo incular build android --release` makes a debug package
+The flag only reaches Rust. The package is always built with Gradle's
+`assembleDebug` (`tools/incular-cli/src/android.rs:174`), so it is marked
+debuggable, is named `app-debug.apk`, and carries the debug key's signature.
+- Repro: `cargo incular build android --release --abi arm64-v8a`; then
+  `aapt2 dump badging app-debug.apk` lists `application-debuggable`.
+- Flutter: `flutter build apk --release` runs `assembleRelease`, and signs
+  with the key named in the project's Gradle file.
+- Wanted: `assembleRelease` for `--release`, a way to name a signing key
+  (kept out of `Incular.toml`), and an error or a clear note without one.
+- Workaround: run that command, then `gradle assembleRelease` in
+  `target/incular/spoutpeak/android`, then `zipalign` and `apksigner` by hand.
+
+### No setting for plain HTTP
+Android refuses plain `http://` to apps whose manifest does not allow it
+(`android:usesCleartextTraffic` or a `networkSecurityConfig`). The manifest is
+generated, edits to it are overwritten, and `Incular.toml` has no such key.
+Many addons link to plain HTTP, and so does Spoutpeak's own torrent server
+(`http://127.0.0.1`).
+- Repro: open an `http://` address with Media3's `DefaultHttpDataSource`:
+  it fails with "Cleartext HTTP traffic to … not permitted".
+- Flutter: the app's own `AndroidManifest.xml` is edited directly.
+- Wanted: a key such as `[android] cleartext = true`, or a manifest fragment
+  of the project's own that is merged into the generated one.
+- Workaround: `SocketSource` in `android/WebSource.kt` speaks HTTP over a
+  plain socket, which the rule does not cover.
 
 ## Dev tooling
 

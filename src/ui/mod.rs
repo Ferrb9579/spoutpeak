@@ -476,7 +476,8 @@ pub(super) fn handle_key(app: &App, event: &KeyboardEvent) -> bool {
             }
         }
         Code::Escape | Code::BrowserBack => {
-            if app.player.fullscreen.get_untracked() {
+            // A phone's player has no other size to go back to.
+            if !PHONE_OS && app.player.fullscreen.get_untracked() {
                 app.toggle_fullscreen();
             } else {
                 app.back();
@@ -556,7 +557,13 @@ fn window(app: &App) -> Widget {
         IgnorePointer::new(toast(app)).into(),
     ];
     let framed = chrome::frame(app, layers(stacked).fit(StackFit::Expand).into());
-    let layered = layers(vec![IgnorePointer::new(ambient::layer(app)).into(), framed]).fit(StackFit::Expand);
+    let backdrop: Widget = if MOBILE && route == Route::Player {
+        // It shows behind the status bar and beside a notch.
+        Container::new().color(Color::BLACK).into()
+    } else {
+        ambient::layer(app)
+    };
+    let layered = layers(vec![IgnorePointer::new(backdrop).into(), framed]).fit(StackFit::Expand);
     let keys = app.clone();
     let themed = ControlThemeScope::new(
         control_theme(),

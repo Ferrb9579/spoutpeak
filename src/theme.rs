@@ -11,6 +11,9 @@ use std::sync::Arc;
 pub const MOBILE: bool = PHONE_OS || cfg!(all(test, feature = "phone-layout"));
 /// Runs on a phone, whatever the layout: for files and system services.
 pub const PHONE_OS: bool = cfg!(any(target_os = "android", target_os = "ios"));
+
+/// Whether videos play in the app: iOS has no player yet.
+pub const PLAYS_VIDEO: bool = !cfg!(target_os = "ios");
 pub const BG: Color = Color::rgba(8, 8, 8, 255);
 pub const SURFACE: Color = Color::rgba(30, 30, 30, 255);
 pub const SURFACE_HI: Color = Color::rgba(42, 42, 42, 255);

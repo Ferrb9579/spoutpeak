@@ -753,6 +753,10 @@ fn audio_panel(app: &App) -> Panel {
     panel
 }
 
+/// Android draws the video's own subtitles itself: their lines are not known
+/// here and cannot be shifted.
+const NATIVE_SUBTITLES: bool = cfg!(target_os = "android");
+
 /// How far the selected subtitle has loaded, for the menus. `None` when
 /// subtitles are off.
 fn subtitle_progress(app: &App) -> Option<(String, bool)> {
@@ -765,6 +769,9 @@ fn subtitle_progress(app: &App) -> Option<(String, bool)> {
     }
     if failed {
         return Some(("Subtitle download failed. Select it again to retry.".to_owned(), false));
+    }
+    if NATIVE_SUBTITLES && matches!(choice, SubChoice::Embedded(_)) {
+        return None;
     }
     let count = app.player.cue_count();
     if loaded {
@@ -850,7 +857,7 @@ fn subtitles_panel(app: &App) -> Panel {
     }
     panel.gap(10.0);
 
-    if choice != SubChoice::Off {
+    if choice != SubChoice::Off && !(NATIVE_SUBTITLES && matches!(choice, SubChoice::Embedded(_))) {
         let automatic = app.profile.read(|p| p.settings.local_ai_enabled && p.settings.automatic_subtitle_sync);
         if automatic {
             let status = if app.ai.state.read(|s| s.timing_installed) {
@@ -1135,7 +1142,7 @@ fn picture_panel(app: &App) -> Panel {
     panel.push(
         Padding::new(
             EdgeInsets::only(4.0, 0.0, 0.0, 0.0),
-            text("Steps of 1%. Keys: B brighter, Shift+B darker.", 11.5, FontWeight::W400, FAINT),
+            text(if MOBILE { "Steps of 1%." } else { "Steps of 1%. Keys: B brighter, Shift+B darker." }, 11.5, FontWeight::W400, FAINT),
         ),
         16.0,
     );
@@ -1153,6 +1160,12 @@ fn more_panel(app: &App) -> Panel {
         download.download_current_video();
     }), MENU_ROW);
     let title = app.player.state.peek(|s| s.title.clone());
+    if MOBILE && app.player.state.peek(|s| s.torrent.is_some()) {
+        let peers = app.clone();
+        panel.push(menu_item("Peers and torrent details".into(), false, move || {
+            peers.set_player_menu(Menu::Peers)
+        }), MENU_ROW);
+    }
     let mut copies: Vec<(&str, String)> = Vec::new();
     if let Some((stream, _, _)) = app.player.current_media() {
         if let Some(url) = crate::player::source::magnet_url(&stream, &title) {
@@ -1177,19 +1190,26 @@ fn more_panel(app: &App) -> Panel {
     panel
 }
 
-fn menu_panel(app: &App, menu: Menu) -> Option<Widget> {
-    let panel = match menu {
-        Menu::None => return None,
-        Menu::Sync => return Some(sync_panel(app)),
+/// What the simple menus list.
+fn menu_items(app: &App, menu: Menu) -> Option<Panel> {
+    Some(match menu {
         Menu::Speed => speed_panel(app),
         Menu::Audio => audio_panel(app),
         Menu::Subtitles => subtitles_panel(app),
         Menu::SubtitleStyle => subtitle_style_panel(app),
         Menu::Picture => picture_panel(app),
         Menu::More => more_panel(app),
-        // Drawn outside the focus-excluded controls (it has a text field).
-        Menu::Together | Menu::Peers => return None,
-    };
+        Menu::None | Menu::Sync | Menu::Together | Menu::Peers => return None,
+    })
+}
+
+/// The room and the peers are drawn elsewhere: outside the focus-excluded
+/// controls, as the room has a text field, and as a dialog.
+fn menu_panel(app: &App, menu: Menu) -> Option<Widget> {
+    if menu == Menu::Sync {
+        return Some(sync_panel(app));
+    }
+    let panel = menu_items(app, menu)?;
     let height = panel.height.min(460.0);
     // Its rows have fixed sizes, with only a little room for larger text.
     Some(MediaQuery::with_clamped_text_scaling(
@@ -1343,16 +1363,18 @@ fn ai_subtitle_assist(app: &App) -> Widget {
 }
 
 fn sync_panel_content(app: &App) -> Widget {
-    const WIDTH: f32 = 470.0;
+    const WIDTH: f32 = if MOBILE { PHONE_PANEL } else { 470.0 };
     let cues = Rc::new(app.player.cue_list());
     let (delay, paused) = app.player.state.peek(|s| (s.sub_delay, s.paused));
     let position = app.player.position.get();
     let current = crate::player::subtitles::position_at(&cues, position - delay);
 
     let (back, reset, pause) = (app.clone(), app.clone(), app.clone());
-    let header = hrow(vec![
+    let mut header: Vec<Widget> = if MOBILE { Vec::new() } else { vec![
         text("Sync subtitles", 14.0, FontWeight::W600, TEXT).into(),
         hgap(10.0),
+    ] };
+    header.extend([
         text(format!("{delay:+.2}s"), 12.5, FontWeight::W600, ACCENT).into(),
         Spacer::new().into(),
         pill(if paused { "Play" } else { "Pause" }, false, move || pause.toggle_pause()),
@@ -1360,8 +1382,8 @@ fn sync_panel_content(app: &App) -> Widget {
         pill("Reset", false, move || reset.reset_subtitle_delay()),
         hgap(6.0),
         pill("Done", true, move || back.set_player_menu(Menu::Sync)),
-    ])
-    .cross_axis_alignment(CrossAxisAlignment::Center);
+    ]);
+    let header = hrow(header).cross_axis_alignment(CrossAxisAlignment::Center);
 
     let progress = subtitle_progress(app);
     let embedded = app.player.state.peek(|s| matches!(s.sub_choice, SubChoice::Embedded(_)));
@@ -1466,9 +1488,10 @@ fn sync_panel_content(app: &App) -> Widget {
             .into()
     };
 
-    Container::new()
-        .width(WIDTH)
-        .height(430.0)
+    let frame = Container::new().width(WIDTH);
+    // A phone's panel is as tall as the screen.
+    let frame = if MOBILE { frame } else { frame.height(430.0) };
+    frame
         .padding(EdgeInsets::all(12.0))
         .decoration(
             BoxDecoration::new()
@@ -1783,11 +1806,13 @@ fn bottom_bar(app: &App) -> Widget {
     controls.push(hgap(CONTROL_GAP));
     controls.push(volume_control(app));
     controls.push(hgap(CONTROL_GAP));
-    controls.push(control_surface(
+    let time = control_surface(
         SizedBox::new().height(PRIMARY_BUTTON).child(Center::new(clock(app))),
         EdgeInsets::symmetric(14.0, 0.0),
-    ));
-    controls.push(Spacer::new().into());
+    );
+    // Takes all the room between both ends of the bar, and keeps its texts
+    // beside the menus at the right.
+    let mut network: Vec<Widget> = Vec::new();
     let (room, people) = app.together.state.peek(|s| {
         (
             (s.link == crate::together::Link::Connected).then(|| s.room.clone()),
@@ -1795,18 +1820,18 @@ fn bottom_bar(app: &App) -> Widget {
         )
     });
     if let Some(room) = room {
-        controls.push(
+        network.push(
             control_surface(SizedBox::new().height(PRIMARY_BUTTON).child(Center::new(row(vec![
                 icon(icons::users(), 15.0, ACCENT),
                 hgap(6.0),
                 text(format!("{room} · {people}"), 12.0, FontWeight::W600, ACCENT).into(),
             ]))), EdgeInsets::symmetric(12.0, 0.0)),
         );
-        controls.push(hgap(14.0));
+        network.push(hgap(14.0));
     }
     if let Some(stats) = torrent {
         let peers = app.clone();
-        controls.push(
+        network.push(
             Flexible::new(player_tip("Peers and torrent details", GestureDetector::new(control_surface(SizedBox::new().height(PRIMARY_BUTTON).child(Align::new(Alignment::CENTER, line(
                 format!("{} peers · {}", stats.peers, format_speed(stats.download_speed)),
                 12.0,
@@ -1816,7 +1841,7 @@ fn bottom_bar(app: &App) -> Widget {
                 .behavior(HitTestBehavior::Opaque)
                 .on_tap(move || peers.set_player_menu(Menu::Peers)).into())).into(),
         );
-        controls.push(hgap(14.0));
+        network.push(hgap(14.0));
     }
     let mut menu_controls = Vec::new();
     let (in_room, unread) = app.together.state.peek(|s| (s.link != crate::together::Link::Off, s.unread));
@@ -1858,7 +1883,40 @@ fn bottom_bar(app: &App) -> Widget {
         CONTROL_BUTTON,
         action(|app| app.toggle_fullscreen()),
     ).accessibility_label(fullscreen_label)));
-    controls.push(control_surface(row(menu_controls), EdgeInsets::symmetric(4.0, 2.0)));
+    let network: Widget = Expanded::new(
+        Row::new(network)
+            .main_axis_alignment(MainAxisAlignment::End)
+            .cross_axis_alignment(CrossAxisAlignment::Center),
+    )
+    .into();
+    let menus = control_surface(row(menu_controls), EdgeInsets::symmetric(4.0, 2.0));
+    let line_up = |widgets: Vec<Widget>| Widget::from(Row::new(widgets).cross_axis_alignment(CrossAxisAlignment::Center));
+    let controls: Widget = if MOBILE {
+        // One row, or two on an upright phone, which may also be too small
+        // for the whole time beside the buttons.
+        let small_time: Widget = Flexible::new(control_surface(
+            SizedBox::new().height(PRIMARY_BUTTON).child(FittedBox::new(clock(app)).fit(BoxFit::ScaleDown)),
+            EdgeInsets::symmetric(6.0, 0.0),
+        ))
+        .into();
+        LayoutBuilder::new(move |_, constraints| {
+            let (mut first, second) = (controls.clone(), vec![network.clone(), menus.clone()]);
+            if constraints.max_width() >= 560.0 {
+                first.push(time.clone());
+                first.extend(second);
+                return line_up(first);
+            }
+            first.push(small_time.clone());
+            vcol(vec![line_up(first), gap(6.0), line_up(second)])
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .into()
+        })
+        .into()
+    } else {
+        controls.extend([time, network, menus]);
+        line_up(controls)
+    };
 
     Container::new()
         .padding(EdgeInsets::only(20.0, 8.0, 20.0, 12.0))
@@ -1866,9 +1924,7 @@ fn bottom_bar(app: &App) -> Widget {
             vcol(vec![
                 if live { gap(6.0) } else { seek_bar(app) },
                 gap(6.0),
-                Row::new(controls)
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .into(),
+                controls,
             ])
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch),
@@ -1932,8 +1988,7 @@ fn stat(label: &str, value: String) -> Widget {
 }
 
 fn status_card(children: Vec<Widget>) -> Widget {
-    Center::new(
-        Container::new()
+    let card = Container::new()
             .padding(EdgeInsets::symmetric(26.0, 20.0))
             .decoration(
                 BoxDecoration::new()
@@ -1944,9 +1999,13 @@ fn status_card(children: Vec<Widget>) -> Widget {
                 Column::new(children)
                     .main_axis_size(MainAxisSize::Min)
                     .cross_axis_alignment(CrossAxisAlignment::Center),
-            ),
-    )
-    .into()
+            );
+    if MOBILE {
+        // Smaller where the bars leave less than it needs.
+        let between = EdgeInsets::only(12.0, 60.0, 12.0, 100.0);
+        return Padding::new(between, FittedBox::new(card).fit(BoxFit::ScaleDown)).into();
+    }
+    Center::new(card).into()
 }
 
 /// A spinning ring.
@@ -2067,6 +2126,101 @@ thread_local! {
     static CHROME_SHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
+/// How wide a menu is beside the video on a phone.
+const PHONE_PANEL: f32 = 344.0;
+/// The widest text and bars on the cards over the picture.
+const CARD_WIDTH: f32 = if MOBILE { 240.0 } else { 380.0 };
+
+/// Where the phone's native player shows the picture and its controls.
+fn native_picture() -> Widget {
+    #[cfg(target_os = "android")]
+    return incular::widgets::AndroidView::new(crate::player::native::VIEW).into();
+    #[cfg(not(target_os = "android"))]
+    Container::new().color(Color::BLACK).into()
+}
+
+/// The player on a phone. Nothing can be drawn over the native picture, so
+/// an open menu takes a part of the screen for itself.
+fn phone_picture(app: &App, menu: Menu, is_playing: bool) -> Widget {
+    #[cfg(target_os = "android")]
+    crate::player::native::show_overlay(app);
+    let app = app.clone();
+    LayoutBuilder::new(move |_, constraints| {
+        let (width, height) = (constraints.max_width(), constraints.max_height());
+        let wide = width > height;
+        // At least a strip of the picture stays, to tap the menu away.
+        let panel = if menu == Menu::None { 0.0 } else if wide {
+            PHONE_PANEL.min(width - 120.0)
+        } else {
+            (height - width * 9.0 / 16.0).max(height * 0.5)
+        };
+        let (picture, side) = if wide {
+            (EdgeInsets::only(0.0, 0.0, panel, 0.0), EdgeInsets::only(width - panel, 0.0, 0.0, 0.0))
+        } else {
+            (EdgeInsets::only(0.0, 0.0, 0.0, panel), EdgeInsets::only(0.0, height - panel, 0.0, 0.0))
+        };
+        // The picture keeps its place in the tree, and so its view.
+        let mut layers: Vec<Widget> = vec![Padding::new(picture, if is_playing { native_picture() } else {
+            Container::new().color(Color::BLACK).into()
+        }).into()];
+        if menu != Menu::None {
+            layers.push(Padding::new(side, phone_panel(&app, menu)).into());
+        }
+        #[cfg(target_os = "android")]
+        {
+            let app = app.clone();
+            layers.push(Builder::new(move |_| {
+                crate::player::native::show_line(&app.player.cue.get());
+                SizedBox::shrink().into()
+            }).into());
+        }
+        Stack::new(layers).fit(StackFit::Expand).into()
+    })
+    .into()
+}
+
+fn phone_panel(app: &App, menu: Menu) -> Widget {
+    let app = app.clone();
+    Builder::new(move |context| {
+        let content: Widget = match menu {
+            // Both hold a list of their own; where little is left they scroll as a whole.
+            Menu::Sync | Menu::Peers => {
+                let panel = if menu == Menu::Sync { sync_panel(&app) } else { peers_dialog(&app) };
+                LayoutBuilder::new(move |_, constraints| {
+                    super::at_least(360.0, constraints.max_height(), panel.clone())
+                }).into()
+            }
+            Menu::Together => {
+                let app = app.clone();
+                LayoutBuilder::new(move |_, constraints| {
+                    let room = super::together::room_view(&app, constraints.max_width() - 16.0, 180.0);
+                    SingleChildScrollView::new(Padding::new(EdgeInsets::all(8.0), room)).into()
+                }).into()
+            }
+            _ => SingleChildScrollView::new(Padding::new(
+                EdgeInsets::all(12.0),
+                col(menu_items(&app, menu).map(|panel| panel.children).unwrap_or_default()),
+            ))
+            .controller(app.controllers.player_menu.clone())
+            .into(),
+        };
+        let close = app.clone();
+        let bar = hrow(vec![
+            Spacer::new().into(),
+            icon_button(icon(icons::x(), 18.0, TEXT).accessibility_label("Close"), 44.0, move || {
+                close.set_player_menu(Menu::None)
+            }),
+        ]);
+        let body = vcol(vec![bar.into(), Expanded::new(content).into()])
+            .cross_axis_alignment(CrossAxisAlignment::Stretch);
+        let keyboard = MediaQuery::view_insets_of(context).bottom;
+        MediaQuery::with_clamped_text_scaling(0.8, 1.1, Container::new().color(Color::rgba(24, 24, 24, 255)).child(
+            Padding::new(EdgeInsets::only(0.0, 0.0, 0.0, keyboard), body),
+        ))
+    })
+    .into()
+}
+
 pub fn screen(app: &App) -> Widget {
     let (stage, status, title, subtitle, visible, menu, stalled, has_video, torrent, next, brightness) =
         app.player.state.read(|s| {
@@ -2147,12 +2301,17 @@ pub fn screen(app: &App) -> Widget {
         })
         .on_double_tap(move || double.toggle_fullscreen());
 
-    let mut layers: Vec<Widget> = vec![
-        Container::new().color(Color::BLACK).into(),
-        picture,
-        captions.into(),
-        surface.into(),
-    ];
+    // On phones the native player draws everything while a video plays; the
+    // cards here cover the time before and after it.
+    let is_playing = status == Status::Playing;
+    if MOBILE && (is_playing || menu != Menu::None) {
+        return phone_picture(app, menu, is_playing);
+    }
+
+    let mut layers: Vec<Widget> = vec![Container::new().color(Color::BLACK).into()];
+    if !MOBILE {
+        layers.extend([picture, captions.into(), surface.into()]);
+    }
 
     match &status {
         Status::Opening => {
@@ -2160,7 +2319,7 @@ pub fn screen(app: &App) -> Widget {
                 text("OPENING", 11.0, FontWeight::W700, ACCENT).into(),
                 gap(8.0),
                 SizedBox::new()
-                    .width(380.0)
+                    .width(CARD_WIDTH)
                     .child(
                         Column::new(vec![line(title.clone(), 19.0, FontWeight::W700, TEXT)])
                             .main_axis_size(MainAxisSize::Min)
@@ -2176,7 +2335,7 @@ pub fn screen(app: &App) -> Widget {
             lines.push(
                 incular::controls::Progress::new()
                     .indeterminate(true)
-                    .width(380.0)
+                    .width(CARD_WIDTH)
                     .height(4.0)
                     .into(),
             );
@@ -2207,7 +2366,7 @@ pub fn screen(app: &App) -> Widget {
                 text("Playback failed", 17.0, FontWeight::W600, TEXT).into(),
                 gap(8.0),
                 SizedBox::new()
-                    .width(460.0)
+                    .width(if MOBILE { CARD_WIDTH } else { 460.0 })
                     .child(
                         Text::new(error.to_string()).style(style(13.5, FontWeight::W400, MUTED)),
                     )
@@ -2278,7 +2437,7 @@ pub fn screen(app: &App) -> Widget {
             );
         }
     }
-    if visible || fade.opacity() > 0.0 {
+    if visible || MOBILE || fade.opacity() > 0.0 {
         let mut chrome: Vec<Widget> = vec![
             top_bar(app, &title, &subtitle),
             Spacer::new().into(),

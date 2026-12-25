@@ -14,6 +14,15 @@ build = 1
 min-sdk = 26
 # <uses-permission>s beyond INTERNET, like "android.permission.CAMERA".
 permissions = []
+# The video player, in Kotlin, and Media3, which it plays with.
+sources = ["android"]
+dependencies = [
+    "androidx.core:core:1.13.1",
+    "androidx.media3:media3-exoplayer:1.8.0",
+    "androidx.media3:media3-exoplayer-hls:1.8.0",
+    "androidx.media3:media3-exoplayer-dash:1.8.0",
+    "androidx.media3:media3-ui:1.8.0",
+]
 
 [ios]
 deployment-target = "16.0"

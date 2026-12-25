@@ -1,7 +1,10 @@
 //! Playback orchestration: turning an addon stream into something playing,
 //! tracking progress into the library, subtitles, and next-episode binge.
 
+#[cfg_attr(target_os = "android", allow(dead_code, reason = "native.rs plays there"))]
 pub mod engine;
+#[cfg(target_os = "android")]
+pub mod native;
 pub mod alignment;
 pub mod subtitles;
 pub mod source;
@@ -13,8 +16,13 @@ use crate::store::{PlayerKind, Settings, SubtitleStyle};
 use crate::addons::{self, AddonError, get_bytes};
 use crate::streaming::{self, TorrentError, TorrentStats};
 use crate::addons::types::*;
+use crate::theme::PHONE_OS;
 use crate::util::same_language;
-use engine::{Engine, Event, MediaInfo, OpenRequest, PlaybackError, Track};
+use engine::{Event, MediaInfo, OpenRequest, PlaybackError, Track};
+#[cfg(not(target_os = "android"))]
+use engine::Engine;
+#[cfg(target_os = "android")]
+use native::Engine;
 use incular::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::process::{Command, Stdio};
@@ -467,8 +475,8 @@ impl App {
         if matches!(stream.source(), StreamSource::Url(_) | StreamSource::Torrent { .. }) {
             // Said before anything opens: a torrent would keep downloading
             // behind a player that cannot show it.
-            if crate::theme::MOBILE {
-                self.notify("Playing video isn't available on phones yet. You can download it instead.");
+            if !crate::theme::PLAYS_VIDEO {
+                self.notify("Playing video isn't available on this phone yet. You can download it instead.");
                 return;
             }
             if self.together_blocks_control() {
@@ -498,7 +506,7 @@ impl App {
                 file_idx,
                 trackers,
             } => {
-                let builtin = self.profile.peek(|p| p.settings.player == PlayerKind::Builtin);
+                let builtin = PHONE_OS || self.profile.peek(|p| p.settings.player == PlayerKind::Builtin);
                 let ticket = if builtin {
                     // Show the player straight away, with progress.
                     let (preferred_sub, preferred_sub_ordinal) = self.opening_subtitle_preference(meta.as_ref(), video.as_ref());
@@ -528,7 +536,7 @@ impl App {
                         session.preferred_sub_ordinal = preferred_sub_ordinal;
                         session.auto_sub_done = false;
                     }
-                    self.push(Route::Player);
+                    self.open_player_screen();
                     Some(self.player.session_id.get())
                 } else {
                     self.notify("Preparing torrent…");
@@ -584,9 +592,7 @@ impl App {
         video: Option<Video>,
         torrent: bool,
     ) {
-        // Every player here (built-in ffmpeg, VLC, mpv, a custom program)
-        // runs as a desktop process; phones need a native media backend.
-        if crate::theme::MOBILE {
+        if !crate::theme::PLAYS_VIDEO {
             self.notify("Video playback isn't available on this device yet");
             return;
         }
@@ -617,7 +623,8 @@ impl App {
             })
             .unwrap_or(0.0);
 
-        if settings.player != PlayerKind::Builtin {
+        // The other players are desktop programs.
+        if !PHONE_OS && settings.player != PlayerKind::Builtin {
             let full_title = if subtitle.is_empty() {
                 title
             } else {
@@ -722,7 +729,7 @@ impl App {
             engine.set_speed(settings.default_speed);
         }
         *self.player.engine.borrow_mut() = Some(engine);
-        self.push(Route::Player);
+        self.open_player_screen();
         if torrent
             && let Some(url) = self.player.session.borrow().torrent_url.clone() {
                 self.poll_opening_stats(session_id, url);
@@ -1162,7 +1169,10 @@ impl App {
         crate::ui::hide_player_tooltips();
         self.player.preview.clear();
         // Also restore the window if playback is still preparing without an engine.
-        if !replacing && self.player.fullscreen.get_untracked() {
+        if !replacing && PHONE_OS {
+            self.player.fullscreen.set(false);
+            self.turn_phone(Vec::new(), SystemUiMode::EdgeToEdge);
+        } else if !replacing && self.player.fullscreen.get_untracked() {
             self.apply_fullscreen(false);
         }
         let engine = self.player.engine.borrow_mut().take();
@@ -1248,6 +1258,20 @@ impl App {
             self.record_player_progress(position, false, true);
         }
         self.together_local_change();
+    }
+
+    /// The system paused the video (see `native::News::Paused`).
+    #[cfg(target_os = "android")]
+    pub fn paused_by_system(&self) {
+        if !self.player.state.peek(|s| s.status == Status::Playing && !s.paused) {
+            return;
+        }
+        self.player.with_engine(|e| e.set_paused(true));
+        self.player.state.write(|s| s.paused = true);
+        self.record_player_progress(self.player.position.get_untracked(), false, true);
+        if self.together.state.peek(|s| s.role.controls()) {
+            self.together_local_change();
+        }
     }
 
     pub fn seek_to(&self, seconds: f64) {
@@ -1682,9 +1706,37 @@ impl App {
         self.apply_fullscreen(!self.player.fullscreen.get_untracked());
     }
 
+    /// Shows the player. A phone starts to play sideways on the whole
+    /// screen; the next episode keeps what was chosen since.
+    fn open_player_screen(&self) {
+        let is_open = self.current_route() == Route::Player;
+        self.push(Route::Player);
+        if PHONE_OS && !is_open {
+            self.apply_fullscreen(true);
+        }
+    }
+
+    fn turn_phone(&self, sides: Vec<DeviceOrientation>, bars: SystemUiMode) {
+        let Some(window) = self.player.window.borrow().clone() else { return };
+        let asked = window.set_preferred_orientations(sides).and_then(|_| window.set_system_ui_mode(bars));
+        if let Err(error) = asked {
+            tracing::warn!(%error, "Could not turn the screen");
+        }
+    }
+
     fn apply_fullscreen(&self, fullscreen: bool) {
         let mode = fullscreen.then_some(Fullscreen::Borderless);
         let window = self.player.window.borrow().clone();
+        if PHONE_OS {
+            if fullscreen {
+                let sides = vec![DeviceOrientation::LandscapeLeft, DeviceOrientation::LandscapeRight];
+                self.turn_phone(sides, SystemUiMode::ImmersiveSticky);
+            } else {
+                self.turn_phone(vec![DeviceOrientation::PortraitUp], SystemUiMode::EdgeToEdge);
+            }
+            self.player.fullscreen.set(fullscreen);
+            return;
+        }
         if let Some(window) = window {
             let was_maximized = fullscreen && window.observed_state().maximized.unwrap_or(false);
             // An undecorated maximized window can keep a work-area-sized client

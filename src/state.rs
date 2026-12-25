@@ -829,6 +829,12 @@ impl App {
     pub fn notify(&self, message: impl Into<String>) {
         let message = message.into();
         tracing::info!(message = %message, "User notification");
+        #[cfg(target_os = "android")]
+        if self.current_route() == Route::Player {
+            // The video covers the app's own message.
+            crate::player::native::toast(&message);
+            return;
+        }
         let generation = {
             let mut generation = self.toast_generation.borrow_mut();
             *generation += 1;

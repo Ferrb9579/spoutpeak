@@ -23,13 +23,16 @@ struct SourcePath {
     round_join: bool,
 }
 
+/// The geometry of every icon, as JSON.
+pub const SOURCE: &str = include_str!("../../assets/icons/glyphs.json");
+
 /// The bundled glyphs that parse. A bad one is left out, and draws nothing
 /// where it is used; a test checks there are none.
 fn library() -> &'static HashMap<String, Glyph> {
     static GLYPHS: OnceLock<HashMap<String, Glyph>> = OnceLock::new();
     GLYPHS.get_or_init(|| {
         let source: HashMap<String, SourceGlyph> =
-            serde_json::from_str(include_str!("../../assets/icons/glyphs.json"))
+            serde_json::from_str(SOURCE)
                 .inspect_err(|error| tracing::error!(%error, "Could not read the bundled icons"))
                 .unwrap_or_default();
         source
