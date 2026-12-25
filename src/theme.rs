@@ -298,6 +298,7 @@ pub fn password_input(
     let mut editor = incular::widgets::EditableText::new(controller.clone())
         .size(Size::new(width - padding.left - padding.right, 40.0))
         .content_padding(EdgeInsets::all(8.0))
+        .center_single_line_vertically(true)
         .placeholder(placeholder.to_owned())
         .placeholder_color(field.placeholder_color.unwrap_or(MUTED))
         .style(style(14.0, FontWeight::W400, TEXT))

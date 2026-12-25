@@ -151,8 +151,12 @@ fn board_card(app: &App, settings: &Settings) -> Widget {
             ),
         ));
         children.push(gap(6.0));
-        // Lined up with the controls column of the rows around it.
-        children.push(Padding::new(EdgeInsets::only(270.0, 0.0, 0.0, 0.0), super::spotlight::preview(app)).into());
+        // Lined up with the controls column of the rows around it. Aligned, so
+        // the card does not stretch it past its artwork.
+        children.push(Padding::new(
+            EdgeInsets::only(270.0, 0.0, 0.0, 0.0),
+            Align::new(Alignment::CENTER_LEFT, super::spotlight::preview(app)),
+        ).into());
         children.push(gap(6.0));
         children.push(setting_row(
             "Show their rows on the Board",
@@ -319,9 +323,8 @@ fn downloads_card(app: &App, format: DownloadFormat) -> Widget {
                 "Download folder",
                 "Leave empty for Downloads\\Spoutpeak",
                 row(vec![
-                    input(&app.controllers.download_dir, &current, 380.0, |_| {})
-                        .on_changed(move |value| save.update_settings(|s| s.download_dir = value))
-                        .into(),
+                    Flexible::new(input(&app.controllers.download_dir, &current, 380.0, |_| {})
+                        .on_changed(move |value| save.update_settings(|s| s.download_dir = value))).into(),
                     hgap(8.0),
                     small_icon_button(icons::folder_open(), None, Tone::Neutral, move || {
                         open.open_download_folder()

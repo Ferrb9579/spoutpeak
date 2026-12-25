@@ -154,7 +154,8 @@ fn info_pane(app: &App, meta: &Meta, loading: bool, failure: Option<&str>) -> Wi
         }));
     }
     children.push(gap(22.0));
-    children.push(Wrap::new(actions).spacing(10.0).run_spacing(10.0).into());
+    children.push(Wrap::new(actions).spacing(10.0).run_spacing(10.0)
+        .cross_axis_alignment(WrapCrossAlignment::Center).into());
     children.push(detail_panel(app, meta));
 
     if loading {
@@ -1064,8 +1065,7 @@ pub fn screen(app: &App) -> Widget {
             .child(panel),
         18.0,
         40.0,
-    )
-    .into();
+    );
     let body = LayoutBuilder::new(move |_, constraints| {
         // Phones: the details above (the larger share, so the title and its
         // buttons fit), the episodes and streams below.

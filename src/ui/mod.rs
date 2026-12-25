@@ -218,8 +218,6 @@ fn sidebar(app: &App, current: Route) -> Widget {
     let account = app.profile.read(|p| p.account.as_ref().map(|a| a.name.clone()));
     let label = account.unwrap_or_else(|| "Sign in".to_owned());
     items.push(nav_button(app, &label, icons::log_in(), Route::Account, current == Route::Account));
-    items.push(gap(4.0));
-    items.push(Spacer::new().into());
 
     let footer = {
         let app = app.clone();
@@ -271,7 +269,10 @@ fn sidebar(app: &App, current: Route) -> Widget {
                 .into()
         })
     };
-    items.push(footer.into());
+    // In a short window the links scroll and the footer stays in view.
+    let links = SingleChildScrollView::new(
+        Column::new(items).cross_axis_alignment(CrossAxisAlignment::Start),
+    );
 
     // A floating pane of frosted glass rather than a full-height strip.
     Padding::new(
@@ -281,7 +282,7 @@ fn sidebar(app: &App, current: Route) -> Widget {
                 .width(NAV_WIDTH + 24.0)
                 .padding(EdgeInsets::only(12.0, 16.0, 12.0, 12.0))
                 .child(
-                    Column::new(items)
+                    Column::new(vec![Expanded::new(links).into(), gap(8.0), footer.into()])
                         .cross_axis_alignment(CrossAxisAlignment::Start)
                         .main_axis_size(MainAxisSize::Max),
                 ),

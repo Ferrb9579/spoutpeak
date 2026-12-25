@@ -367,7 +367,9 @@ pub fn catalog_section(app: &App, row: &CatalogRow) -> Option<Widget> {
             poster_strip(app, &row.key, Rc::new(items.clone()), size)
         }
         Load::Failed(error) => notice(format!("Couldn't load: {error}"), FAINT),
-        _ => Row::new((0..7).map(|_| {
+        // Wider than a small window: cut off at the edge, like the strip it
+        // stands in for.
+        _ => SingleChildScrollView::new(Row::new((0..7).map(|_| {
             Padding::new(
                 EdgeInsets::only(0.0, 0.0, CARD_GAP, 0.0),
                 Container::new()
@@ -377,7 +379,9 @@ pub fn catalog_section(app: &App, row: &CatalogRow) -> Option<Widget> {
                     .color(GLASS),
             )
         }))
-        .main_axis_size(MainAxisSize::Min)
+        .main_axis_size(MainAxisSize::Min))
+        .scroll_direction(Axis::Horizontal)
+        .physics(ScrollPhysics::NEVER_SCROLLABLE)
         .into(),
     };
     let scrollable = matches!(row.items, Load::Ready(_));
