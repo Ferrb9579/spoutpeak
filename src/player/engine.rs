@@ -106,6 +106,8 @@ pub enum Event {
     Info(MediaInfo),
     /// A new frame is waiting in [`Engine::take_frame`].
     Frame,
+    /// FFmpeg exited unsuccessfully before producing a single audio sample.
+    AudioTrackFailed { generation: u64 },
     Position { generation: u64, seconds: f64, stalled: bool },
     /// Cues from the selected subtitle revision; `reset` clears earlier ones.
     Cues { revision: u64, cues: Vec<Cue>, reset: bool },
@@ -878,6 +880,7 @@ impl Inner {
             command.args(["-f", "s16le", "pipe:1"]);
             match command.spawn() {
                 Ok(mut child) => {
+                    let pid = child.id();
                     let stdout = child.stdout.take();
                     if let Some(stderr) = child.stderr.take() {
                         let inner = self.clone();
@@ -897,7 +900,7 @@ impl Inner {
                         // Silence is in output time, so it scales with the tempo.
                         let frames = (lead_silence / config.speed * SAMPLE_RATE as f64) as usize;
                         let decoding = thread("player-audio", move || {
-                            inner.audio_loop(generation, stdout, has_video, frames)
+                            inner.audio_loop(generation, pid, stdout, has_video, frames)
                         });
                         if let Err(error) = decoding {
                             tracing::error!(generation, %error, "Could not start the audio thread");
@@ -1073,6 +1076,7 @@ impl Inner {
     fn audio_loop(
         self: Arc<Self>,
         generation: u64,
+        pid: u32,
         mut stdout: ChildStdout,
         has_video: bool,
         silence_frames: usize,
@@ -1147,7 +1151,12 @@ impl Inner {
         if !self.current(generation) {
             return;
         }
-        if !decoded_any {
+        if !decoded_any && self.audio_decoder_failed(generation, pid) {
+            if has_video {
+                self.fall_back_to_wall_clock(generation);
+            }
+            self.emit(Event::AudioTrackFailed { generation });
+        } else if !decoded_any {
             self.audio_unavailable(generation, has_video);
         } else if has_video {
             self.fall_back_to_wall_clock(generation);
@@ -1155,6 +1164,26 @@ impl Inner {
             let position = self.now();
             self.finished(generation, position);
         }
+    }
+
+    /// A seek past the end of a short audio track also gives an empty pipe.
+    /// Only switch tracks on a failed exit. stdout can close just before exit,
+    /// so poll briefly without holding up seeks or shutdown.
+    fn audio_decoder_failed(&self, generation: u64, pid: u32) -> bool {
+        for _ in 0..20 {
+            {
+                let mut children = self.children.hold();
+                if !self.current(generation) { return false; }
+                let Some(child) = children.iter_mut().find(|child| child.id() == pid) else { return false };
+                match child.try_wait() {
+                    Ok(Some(status)) => return !status.success(),
+                    Ok(None) => {}
+                    Err(_) => return false,
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
     }
 
     fn audio_unavailable(&self, generation: u64, has_video: bool) {
@@ -1541,6 +1570,29 @@ mod seek_tests {
         engine.set_paused(false);
         assert_eq!(engine.inner.generation.load(Ordering::Acquire), generation);
         engine.stop();
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg on PATH; checks failed and empty audio decoders"]
+    fn only_a_failed_decoder_requests_another_audio_track() {
+        let (ffmpeg, _) = tools().expect("FFmpeg and FFprobe on PATH");
+        for (map, failed) in [("0:0", false), ("0:9", true)] {
+            let mut engine = engine(String::new());
+            let (tx, rx) = std::sync::mpsc::channel();
+            Arc::get_mut(&mut engine.inner).unwrap().emit = Box::new(move |event| { let _ = tx.send(event); });
+            let inner = &engine.inner;
+            let mut child = inner.ffmpeg(&ffmpeg)
+                .args(["-f", "lavfi", "-i", "sine=duration=0.1", "-map", map,
+                    "-t", "0", "-f", "s16le", "pipe:1"])
+                .spawn().unwrap();
+            let pid = child.id();
+            let stdout = child.stdout.take().unwrap();
+            assert!(inner.register_child(0, child));
+            inner.clock.hold().audio = true;
+            inner.clone().audio_loop(0, pid, stdout, true, 0);
+            assert!(!inner.clock.hold().audio);
+            assert_eq!(matches!(rx.try_recv(), Ok(Event::AudioTrackFailed { generation: 0 })), failed);
+        }
     }
 
     #[test]
