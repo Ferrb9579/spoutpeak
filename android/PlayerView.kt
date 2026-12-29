@@ -10,6 +10,8 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -32,11 +34,16 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player as MediaPlayer
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
@@ -57,6 +64,27 @@ class PlayerViewFactory : PlatformViewFactory {
 }
 
 /**
+ * Lifts converted HDR to the brightness the desktop's conversion has (`HDR_TO_SDR` in
+ * `src/player/engine.rs`). Above `KNEE` it flattens out, so highlights keep their detail.
+ */
+private const val HDR_LIFT = """
+    uniform shader picture;
+    const float LIFT = 1.6;
+    const float KNEE = 0.75;
+    half4 main(float2 at) {
+        half4 color = picture.eval(at);
+        float most = max(color.r, max(color.g, color.b));
+        float lifted = most * LIFT;
+        if (lifted > KNEE) {
+            float over = (lifted - KNEE) / (1.0 - KNEE);
+            float limit = (LIFT - KNEE) / (1.0 - KNEE);
+            lifted = KNEE + (1.0 - KNEE) * over * (1.0 + over / (limit * limit)) / (1.0 + over);
+        }
+        return half4(color.rgb * (lifted / max(most, 0.0001)), color.a);
+    }
+"""
+
+/**
  * The picture, its subtitles and the controls over them. The controls are native because nothing
  * Incular draws can cover a native view. A control only asks Rust, which answers with commands.
  */
@@ -65,8 +93,14 @@ class PlayerViewFactory : PlatformViewFactory {
 internal class PlayerView(context: Context) : FrameLayout(context) {
     private val surface = SurfaceView(context).apply { setZOrderMediaOverlay(true) }
     private val frame = AspectRatioFrameLayout(context).apply { addView(surface, MATCH_PARENT, MATCH_PARENT) }
-    /** Shows the picture while it is brighter than the video: only this kind of view can be recoloured. */
-    private var bright: TextureView? = null
+    /**
+     * Shows the picture while it is brighter than the video, or HDR: only this kind of view can be
+     * recoloured, and Android converts HDR to the app's standard colours in it.
+     */
+    private var drawn: TextureView? = null
+    private val hdrScreen = HdrScreen(context)
+    /** The view the player draws in now. */
+    private var output: View? = null
     /** Darkens the picture. */
     private val shade = View(context).apply { setBackgroundColor(Color.BLACK); alpha = 0f }
     private val subtitles = SubtitleView(context)
@@ -169,6 +203,17 @@ internal class PlayerView(context: Context) : FrameLayout(context) {
         override fun onVideoSizeChanged(size: VideoSize) = resize(size)
     }
 
+    /** Knows the colours of a video as soon as its decoder does. */
+    private val formats = object : AnalyticsListener {
+        override fun onVideoInputFormatChanged(
+            time: AnalyticsListener.EventTime,
+            format: Format,
+            reuse: DecoderReuseEvaluation?,
+        ) {
+            player?.let { show(it, format) }
+        }
+    }
+
     private val hasPanel get() = Player.overlay.optBoolean("panel")
 
     init {
@@ -217,6 +262,7 @@ internal class PlayerView(context: Context) : FrameLayout(context) {
         detach()
         this.player = player
         player.addListener(listener)
+        player.addAnalyticsListener(formats)
         show(player)
         resize(player.videoSize)
         showCues(player.currentCues.cues)
@@ -225,7 +271,9 @@ internal class PlayerView(context: Context) : FrameLayout(context) {
 
     fun detach() {
         player?.removeListener(listener)
+        player?.removeAnalyticsListener(formats)
         player?.clearVideoSurface()
+        output = null
         player = null
         keepScreenOn = false
     }
@@ -260,26 +308,56 @@ internal class PlayerView(context: Context) : FrameLayout(context) {
         useNotch(false)
     }
 
-    /** Gives the player the view that can show the wanted brightness. */
-    private fun show(player: ExoPlayer) {
+    /** Gives the player the view that can show the wanted brightness and the colours of [format]. */
+    private fun show(player: ExoPlayer, format: Format? = player.videoFormat) {
         val brightness = Player.overlay.optDouble("brightness", 1.0).toFloat()
         shade.alpha = (1 - brightness).coerceIn(0f, 1f)
-        if (brightness <= 1) {
-            bright?.let(frame::removeView)
-            bright = null
+        // Only the converted picture can be brightened.
+        val isConverted = isHdr(format) && (brightness > 1 || when (Player.overlay.optString("hdr", "auto")) {
+            "off" -> true
+            "on" -> false
+            else -> !hdrScreen.isWorthTrying(format)
+        })
+        if (brightness <= 1 && !isConverted) {
             surface.visibility = VISIBLE
-            player.setVideoSurfaceView(surface)
+            if (output !== surface) player.setVideoSurfaceView(surface)
+            output = surface
+            drawn?.let(frame::removeView)
+            drawn = null
             return
         }
-        val view = bright ?: TextureView(context).also {
-            bright = it
+        val view = drawn ?: TextureView(context).also {
+            drawn = it
             frame.addView(it, MATCH_PARENT, MATCH_PARENT)
             surface.visibility = GONE
         }
-        val matrix = ColorMatrix().apply { setScale(brightness, brightness, brightness, 1f) }
-        view.setLayerPaint(Paint().apply { colorFilter = ColorMatrixColorFilter(matrix) })
-        player.setVideoTextureView(view)
+        recolour(view, brightness.coerceAtLeast(1f), isConverted) // `shade` does the darkening.
+        // Setting it again would replace the decoder's surface in the middle of the video.
+        if (output !== view) player.setVideoTextureView(view)
+        output = view
     }
+
+    /**
+     * Brightens [view]. Android's conversion of HDR leaves room for the brightest highlights, which
+     * makes the rest too dark, so that is made up for here.
+     */
+    private fun recolour(view: TextureView, brightness: Float, isConverted: Boolean) {
+        val look = brightness to isConverted
+        if (view.tag == look) return
+        view.tag = look
+        val hasShader = Build.VERSION.SDK_INT >= 33
+        if (hasShader) {
+            view.setRenderEffect(
+                if (isConverted) RenderEffect.createRuntimeShaderEffect(RuntimeShader(HDR_LIFT), "picture") else null,
+            )
+        }
+        val scale = if (isConverted && !hasShader) brightness * 1.5f else brightness
+        val matrix = ColorMatrix().apply { setScale(scale, scale, scale, 1f) }
+        view.setLayerPaint(Paint().apply { colorFilter = ColorMatrixColorFilter(matrix) })
+    }
+
+    private fun isHdr(format: Format?) =
+        ColorInfo.isTransferHdr(format?.colorInfo) || format?.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION
 
     fun showLine(text: String) {
         line = text
@@ -366,6 +444,8 @@ internal class PlayerView(context: Context) : FrameLayout(context) {
 
     fun updateTime() {
         val player = player ?: return
+        val isTried = output === surface && isHdr(player.videoFormat) && Player.overlay.optString("hdr") == "auto"
+        if (isTried && player.isPlaying && hdrScreen.hasFailed()) show(player)
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return
         if (Player.overlay.optBoolean("live")) return
         val position = player.currentPosition

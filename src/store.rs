@@ -28,6 +28,30 @@ impl PlayerKind {
     }
 }
 
+/// How the phone's player shows HDR videos.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HdrMode {
+    /// Always converted to standard colours.
+    Off,
+    /// Straight to the screen if that gets brighter for it, converted otherwise.
+    #[default]
+    Auto,
+    /// Always straight to the screen.
+    On,
+}
+
+impl HdrMode {
+    pub const ALL: [HdrMode; 3] = [Self::Off, Self::Auto, Self::On];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Auto => "Auto",
+            Self::On => "On",
+        }
+    }
+}
+
 /// How the phone's player uses the screen around a camera notch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScreenFit {
@@ -130,6 +154,7 @@ pub struct Settings {
     pub screen_fit: ScreenFit,
     /// The player's controls keep clear of the notch when the video does not.
     pub controls_avoid_notch: bool,
+    pub hdr: HdrMode,
     /// Upper bound on the decoded picture height of the built-in player.
     pub max_video_height: u32,
     pub autoplay_next: bool,
@@ -182,6 +207,7 @@ impl Default for Settings {
             brightness: 1.0,
             screen_fit: ScreenFit::default(),
             controls_avoid_notch: true,
+            hdr: HdrMode::default(),
             max_video_height: 720,
             autoplay_next: true,
             up_next_seconds: 30,

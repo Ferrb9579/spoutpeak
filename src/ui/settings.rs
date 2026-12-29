@@ -3,7 +3,7 @@
 use super::motion;
 use super::widgets::*;
 use crate::state::App;
-use crate::store::{DownloadFormat, PlayerKind, ReadAhead, ScreenFit, Settings};
+use crate::store::{DownloadFormat, HdrMode, PlayerKind, ReadAhead, ScreenFit, Settings};
 use crate::streaming::TorrentProfile;
 use crate::theme::*;
 use crate::util::language_name;
@@ -583,6 +583,16 @@ fn playback_card(app: &App, settings: &Settings) -> Widget {
                     toggle(app, settings.controls_avoid_notch, |s, v| s.controls_avoid_notch = v),
                 ));
             }
+            children.push(setting_row(
+                "HDR",
+                "Auto uses the screen's HDR if it really gets brighter. Off shows standard colours",
+                choices(
+                    app,
+                    HdrMode::ALL.iter().map(|mode| (mode.label().to_owned(), *mode)).collect(),
+                    settings.hdr,
+                    |s, v| s.hdr = v,
+                ),
+            ));
         } else {
             children.push(muted("Video playback isn't available on this device yet."));
             children.push(gap(4.0));

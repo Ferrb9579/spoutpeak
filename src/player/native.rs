@@ -6,7 +6,7 @@
 use super::engine::{Event, MediaInfo, OpenRequest, PlaybackError, Track};
 use super::{Menu, Status, SubChoice};
 use crate::state::{App, ui};
-use crate::store::{ScreenFit, SubtitleEdge};
+use crate::store::{HdrMode, ScreenFit, SubtitleEdge};
 use crate::util::Hold;
 use incular::prelude::ImageHandle;
 use jni::errors::LogErrorAndDefault;
@@ -442,6 +442,11 @@ pub fn show_overlay(app: &App) {
         ScreenFit::Fill => "fill",
     };
     let avoids_notch = app.profile.read(|p| p.settings.controls_avoid_notch);
+    let hdr = match app.profile.read(|p| p.settings.hdr) {
+        HdrMode::Off => "off",
+        HdrMode::Auto => "auto",
+        HdrMode::On => "on",
+    };
     let overlay = app.player.state.read(|s| {
         json!({
             "do": "overlay",
@@ -456,6 +461,7 @@ pub fn show_overlay(app: &App) {
             "fullscreen": fullscreen,
             "fit": fit,
             "controlsAvoidNotch": avoids_notch,
+            "hdr": hdr,
             "loaded": s.torrent.as_ref().map(|t| {
                 t.ranges.iter().flat_map(|&(start, end)| [start, end]).collect::<Vec<f32>>()
             }),
