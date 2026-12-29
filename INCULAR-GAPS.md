@@ -97,6 +97,16 @@ the answer, or hands out the activity needed to ask from Kotlin.
 - Workaround: an `Application` of our own follows the current activity
   (`android/Microphone.kt`), named by the manifest fragment above.
 
+### Libraries of dependencies ship for processors the app isn't built for
+`--abi arm64-v8a` builds one library, but Gradle still packs every processor's
+copy of a dependency's libraries.
+- Repro: depend on `org.jellyfin.media3:media3-ffmpeg-decoder:1.8.0+1`, build
+  with `--abi arm64-v8a` and install on an x86_64 emulator. Android picks
+  x86_64, finds no `libincular_app.so` there, and the app crashes at start.
+- Flutter: `flutter build apk --target-platform` leaves the others out.
+- Wanted: `ndk.abiFilters` in the generated Gradle project, from `--abi`.
+- Workaround: `build-apk.ps1` adds the filter with `ci/arm64-only.gradle`.
+
 ### No setting for plain HTTP
 Android refuses plain `http://` to apps whose manifest does not allow it
 (`android:usesCleartextTraffic` or a `networkSecurityConfig`). The manifest is
