@@ -65,6 +65,47 @@ with `arm64`; no Homebrew dependencies are needed. Linux system
 dependencies are listed in the workflow. The package
 script honors `CARGO_BUILD_TARGET` when an explicit Rust target is used.
 
+## Android audio smoke test
+
+The Android build uses Jellyfin's [Media3 FFmpeg decoder](https://github.com/jellyfin/jellyfin-androidx-media)
+as a software fallback. Keep its version aligned with Media3 in `Incular.toml`.
+The artifact declares GPL-3.0. Review the license and corresponding source
+requirements before distributing an APK.
+
+For a manual check, use a phone without native E-AC-3 support. With FFmpeg
+and Python installed, run the following in an empty directory. This serves
+a local test addon with an E-AC-3-only video and a dual-audio version.
+
+```sh
+mkdir -p catalog/movie meta/movie stream/movie
+cat > manifest.json <<'EOF'
+{"id":"local.audio","name":"Audio test","version":"1.0.0","types":["movie"],
+ "resources":["catalog","meta","stream"],"idPrefixes":["soundtest"],
+ "catalogs":[{"type":"movie","id":"soundtest","name":"Audio test"}]}
+EOF
+movie='{"id":"soundtest","type":"movie","name":"Audio test"}'
+echo "{\"metas\":[$movie]}" > catalog/movie/soundtest.json
+echo "{\"meta\":$movie}" > meta/movie/soundtest.json
+cat > stream/movie/soundtest.json <<'EOF'
+{"streams":[
+  {"name":"E-AC-3","url":"http://127.0.0.1:8787/only.mkv"},
+  {"name":"Dual","url":"http://127.0.0.1:8787/dual.mkv"}
+]}
+EOF
+ffmpeg -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i sine=440:r=48000 \
+  -t 20 -c:v libx264 -ac 6 -c:a eac3 -metadata:s:a:0 language=eng only.mkv
+ffmpeg -i only.mkv -f lavfi -i sine=880:r=48000 -map 0 -map 1:a -t 20 \
+  -c copy -c:a:1 aac -metadata:s:a:1 language=spa dual.mkv
+python3 -m http.server 8787 --bind 127.0.0.1
+```
+
+In a second terminal run `adb reverse tcp:8787 tcp:8787`. Install
+`http://127.0.0.1:8787/manifest.json` in Spoutpeak's Addons and open
+**Audio test**. The first stream should play a steady tone without the
+unsupported-audio warning. In **Dual**, switch between English (440 Hz)
+and Spanish (880 Hz) and back. Both tones should play with the video.
+Remove the addon, stop the server and run `adb reverse --remove tcp:8787`.
+
 ## Crash diagnostics
 
 Logging starts before the native window or renderer. On Windows, logs are in

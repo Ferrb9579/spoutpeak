@@ -125,7 +125,11 @@ object Player {
         val sources = DefaultDataSource.Factory(context, WebSource.Factory(headers))
         val player = ExoPlayer.Builder(
             context,
-            DefaultRenderersFactory(context).setEnableDecoderFallback(true),
+            DefaultRenderersFactory(context)
+                .setEnableDecoderFallback(true)
+                // Try Android first. For codecs missing from MediaCodec (often
+                // AC-3, E-AC-3 or DTS), Media3 can now decode to PCM with FFmpeg.
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON),
         )
             .setMediaSourceFactory(DefaultMediaSourceFactory(sources))
             .setAudioAttributes(
@@ -207,9 +211,20 @@ object Player {
         main.postDelayed(resumeSpeed, (abs(seconds) / speed / change * 1000).toLong())
     }
 
-    /** Selects the [index]th track of a type, or none of them. */
+    /** Rust uses the same indices for language preference, the menu and selection. */
+    private fun trackGroups(groups: List<Tracks.Group>, type: Int): List<Tracks.Group> {
+        val matching = groups.filter { it.type == type }
+        if (type != C.TRACK_TYPE_AUDIO) return matching
+        // Don't let a preferred but unplayable track displace a working one.
+        // If none play, keep the list so Rust can distinguish this from silent media.
+        return matching.filter { it.isSupported }.ifEmpty { matching }
+    }
+
+    /** Selects the [index]th track of a type, or turns subtitles off. */
     private fun select(player: ExoPlayer, type: Int, index: Int) {
-        val group = player.currentTracks.groups.filter { it.type == type }.getOrNull(index)
+        val group = trackGroups(player.currentTracks.groups, type).getOrNull(index)
+        // An empty override disables playback, even if another audio track works.
+        if (type == C.TRACK_TYPE_AUDIO && group?.isSupported != true) return
         val parameters = player.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(type)
             .setTrackTypeDisabled(type, group == null)
@@ -290,7 +305,7 @@ object Player {
     }
 
     private fun tracks(groups: List<Tracks.Group>, type: Int) = JSONArray().apply {
-        for (group in groups.filter { it.type == type }) {
+        for (group in trackGroups(groups, type)) {
             val format = group.getTrackFormat(0)
             put(
                 JSONObject()

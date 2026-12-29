@@ -55,6 +55,13 @@ def verify_media(directory):
     filters = subprocess.check_output([str(ffmpeg), "-hide_banner", "-filters"], env=env, text=True)
     if "zscale" not in filters:
         raise RuntimeError("The bundled FFmpeg must support zscale for HDR playback")
+    codecs = subprocess.check_output([str(ffmpeg), "-hide_banner", "-codecs"], env=env, text=True)
+    # FFmpeg's first flag means decode, the third means audio. Use codec
+    # names here because decoder names can differ (e.g. dca for DTS).
+    audio = set(re.findall(r"^\s*D.A\S*\s+(\S+)", codecs, re.MULTILINE))
+    missing = {"ac3", "eac3", "dts", "truehd"} - audio
+    if missing:
+        raise RuntimeError("Bundled FFmpeg lacks audio decoders for " + ", ".join(sorted(missing)))
     with tempfile.TemporaryDirectory(prefix="spoutpeak media ") as temp:
         clip = Path(temp) / "sample.mkv"
         run(ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "color=s=64x36:r=10",

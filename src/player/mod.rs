@@ -140,6 +140,8 @@ struct Session {
     /// Which text track of the chosen language to keep across episodes.
     preferred_sub_ordinal: usize,
     auto_sub_done: bool,
+    /// Don't cycle between undecodable tracks when switching automatically.
+    failed_audio: std::collections::HashSet<usize>,
     last_position: f64,
     unsaved_ms: f64,
     last_record: Instant,
@@ -288,6 +290,7 @@ impl PlayerUi {
                 preferred_sub: String::new(),
                 preferred_sub_ordinal: 0,
                 auto_sub_done: false,
+                failed_audio: Default::default(),
                 last_position: 0.0,
                 unsaved_ms: 0.0,
                 last_record: Instant::now(),
@@ -666,6 +669,7 @@ impl App {
             preferred_sub,
             preferred_sub_ordinal,
             auto_sub_done: false,
+            failed_audio: Default::default(),
             last_position: start,
             unsaved_ms: 0.0,
             last_record: Instant::now(),
@@ -856,7 +860,8 @@ impl App {
             return;
         }
         let generation = match &event {
-            Event::Position { generation, .. } | Event::Ended { generation } | Event::Error { generation, .. } => Some(*generation),
+            Event::Position { generation, .. } | Event::Ended { generation }
+            | Event::AudioTrackFailed { generation } | Event::Error { generation, .. } => Some(*generation),
             _ => None,
         };
         if let Some(generation) = generation
@@ -907,15 +912,39 @@ impl App {
                 });
             }
             Event::Ended { .. } => self.player_ended(),
-            Event::Error { error, .. } => {
-                self.player.with_engine(|engine| engine.set_paused(true));
-                self.player.state.write(|s| {
-                    s.status = Status::Error(error.into());
-                    s.paused = true;
-                    s.stalled = false;
-                    s.controls_visible = true;
-                });
-            }
+            Event::AudioTrackFailed { .. } => self.try_another_audio_track(),
+            Event::Error { error, .. } => self.player_error(error),
+        }
+    }
+
+    fn player_error(&self, error: PlaybackError) {
+        self.player.with_engine(|engine| engine.set_paused(true));
+        self.player.state.write(|s| {
+            s.status = Status::Error(error.into());
+            s.paused = true;
+            s.stalled = false;
+            s.controls_visible = true;
+        });
+    }
+
+    fn try_another_audio_track(&self) {
+        if !self.player.state.peek(|s| s.status == Status::Playing) { return; }
+        let next = self.player.state.peek(|s| {
+            let current = s.audio_tracks.get(s.audio_index)?;
+            let mut session = self.player.session.borrow_mut();
+            session.failed_audio.insert(s.audio_index);
+            s.audio_tracks.iter().enumerate()
+                .filter(|(index, _)| !session.failed_audio.contains(index))
+                .min_by_key(|(_, track)| !same_language(&track.language, &current.language))
+                .map(|(index, _)| index)
+        });
+        if let Some(index) = next {
+            tracing::warn!(index, "Audio decoding failed, trying another track");
+            self.select_audio(index);
+        } else if self.player.state.peek(|s| s.has_video) {
+            self.notify("Could not decode any audio track. The video will play without sound.");
+        } else {
+            self.player_error(PlaybackError::Audio);
         }
     }
 
@@ -1932,6 +1961,30 @@ mod episode_transition_tests {
             assert_eq!(s.status, Status::Playing);
             assert!(!s.paused && !s.up_next_cancelled);
         });
+    }
+
+    #[test]
+    fn failed_audio_tries_same_language_first_and_never_cycles() {
+        let app = app();
+        *app.player.engine.borrow_mut() = Some(Engine::test_stub(2));
+        app.player.state.write(|s| {
+            s.status = Status::Playing;
+            s.has_video = true;
+            s.audio_tracks = ["eng", "spa", "en"].into_iter().enumerate()
+                .map(|(stream_index, language)| Track {
+                    language: language.into(), title: String::new(), codec: String::new(), stream_index,
+                }).collect();
+        });
+        let session = app.player.session_id.get();
+        for (generation, expected) in [(1, 0), (2, 2), (2, 1), (2, 1)] {
+            app.player_event(session, Event::AudioTrackFailed { generation });
+            assert_eq!(app.player.state.peek(|s| s.audio_index), expected);
+            assert_eq!(app.player.state.peek(|s| s.status.clone()), Status::Playing);
+        }
+        assert!(app.toast.get_untracked().is_some());
+        app.player.state.write(|s| s.has_video = false);
+        app.player_event(session, Event::AudioTrackFailed { generation: 2 });
+        assert_eq!(app.player.state.peek(|s| s.status.clone()), Status::Error(PlaybackError::Audio.into()));
     }
 
     #[test]
